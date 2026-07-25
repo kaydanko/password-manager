@@ -1,0 +1,172 @@
+// Package generator provides cryptographically secure password generation.
+package generator
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+const (
+	// MaxPasswordLength bounds allocations and keeps random index sampling in
+	// the uint16 range.
+	MaxPasswordLength = 4096
+	randomValueRange  = 1 << 16
+)
+
+var (
+	ErrInvalidLength     = errors.New("password length must be between 1 and 4096")
+	ErrNoCharacterClass  = errors.New("at least one character class must be enabled")
+	ErrInsufficientSpace = errors.New("password length is smaller than the number of required character classes")
+)
+
+// PasswordOptions configures password generation.
+type PasswordOptions struct {
+	Length           int
+	Lowercase        bool
+	Uppercase        bool
+	Digits           bool
+	Symbols          bool
+	ExcludeAmbiguous bool
+	RequireEachClass bool
+}
+
+// PasswordGenerator generates a password from validated options.
+type PasswordGenerator interface {
+	Generate(options PasswordOptions) (string, error)
+}
+
+// Generator produces passwords using crypto/rand.
+//
+// Its zero value is ready for use.
+type Generator struct {
+	random io.Reader
+}
+
+var _ PasswordGenerator = (*Generator)(nil)
+
+// NewGenerator returns a password generator backed by crypto/rand.Reader.
+func NewGenerator() *Generator {
+	return &Generator{random: rand.Reader}
+}
+
+// Generate returns a password that satisfies options.
+func (g *Generator) Generate(options PasswordOptions) (string, error) {
+	classes, alphabet, err := characterSets(options)
+	if err != nil {
+		return "", err
+	}
+
+	source := rand.Reader
+	if g != nil && g.random != nil {
+		source = g.random
+	}
+
+	password := make([]byte, 0, options.Length)
+	if options.RequireEachClass {
+		for _, class := range classes {
+			character, randomErr := randomCharacter(source, class)
+			if randomErr != nil {
+				return "", fmt.Errorf("select required character: %w", randomErr)
+			}
+			password = append(password, character)
+		}
+	}
+
+	for len(password) < options.Length {
+		character, randomErr := randomCharacter(source, alphabet)
+		if randomErr != nil {
+			return "", fmt.Errorf("select password character: %w", randomErr)
+		}
+		password = append(password, character)
+	}
+
+	if err := shuffle(source, password); err != nil {
+		return "", fmt.Errorf("shuffle password: %w", err)
+	}
+
+	return string(password), nil
+}
+
+func characterSets(options PasswordOptions) ([]string, string, error) {
+	if options.Length < 1 || options.Length > MaxPasswordLength {
+		return nil, "", ErrInvalidLength
+	}
+
+	classes := make([]string, 0, 4)
+	if options.Lowercase {
+		classes = append(classes, Lowercase)
+	}
+	if options.Uppercase {
+		classes = append(classes, Uppercase)
+	}
+	if options.Digits {
+		classes = append(classes, Digits)
+	}
+	if options.Symbols {
+		classes = append(classes, Symbols)
+	}
+
+	if len(classes) == 0 {
+		return nil, "", ErrNoCharacterClass
+	}
+	if options.RequireEachClass && options.Length < len(classes) {
+		return nil, "", ErrInsufficientSpace
+	}
+
+	var alphabet strings.Builder
+	for i, class := range classes {
+		if options.ExcludeAmbiguous {
+			class = withoutAmbiguous(class)
+			classes[i] = class
+		}
+		alphabet.WriteString(class)
+	}
+
+	return classes, alphabet.String(), nil
+}
+
+func randomCharacter(source io.Reader, alphabet string) (byte, error) {
+	index, err := randomIndex(source, len(alphabet))
+	if err != nil {
+		return 0, err
+	}
+	return alphabet[index], nil
+}
+
+// randomIndex uses rejection sampling. Values in the incomplete portion of
+// the uint16 range are discarded before modulo reduction, preventing bias.
+func randomIndex(source io.Reader, upperBound int) (int, error) {
+	if upperBound < 1 || upperBound > randomValueRange {
+		return 0, fmt.Errorf("random index upper bound out of range: %d", upperBound)
+	}
+
+	bound := uint32(upperBound)
+	limit := uint32(randomValueRange) - uint32(randomValueRange)%bound
+	var encoded [2]byte
+
+	for {
+		if _, err := io.ReadFull(source, encoded[:]); err != nil {
+			return 0, err
+		}
+
+		value := uint32(binary.BigEndian.Uint16(encoded[:]))
+		if value < limit {
+			return int(value % bound), nil
+		}
+	}
+}
+
+func shuffle(source io.Reader, password []byte) error {
+	for i := len(password) - 1; i > 0; i-- {
+		j, err := randomIndex(source, i+1)
+		if err != nil {
+			return err
+		}
+		password[i], password[j] = password[j], password[i]
+	}
+	return nil
+}
