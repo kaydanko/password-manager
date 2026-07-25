@@ -22,6 +22,12 @@ const (
 	fixedHeaderLength             = 24
 	MaxPlaintextLength            = 64 * 1024 * 1024
 	maxCiphertextLength           = MaxPlaintextLength + cryptography.XChaCha20Poly1305Overhead
+	// MaxContainerLength is the largest structurally valid PMV1 file. File
+	// readers use it to reject oversized input before allocating a buffer.
+	MaxContainerLength = fixedHeaderLength +
+		cryptography.MaxArgon2SaltLength +
+		cryptography.XChaCha20Poly1305NonceLength +
+		maxCiphertextLength
 )
 
 var (
