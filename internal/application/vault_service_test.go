@@ -494,6 +494,44 @@ func TestVaultServiceLockRefusesDirtyStateAndExplicitDiscardLocks(
 	}
 }
 
+func TestVaultServiceRestoreSnapshotClearsFailedMutationState(
+	t *testing.T,
+) {
+	service := NewVaultServiceWithClock(
+		newMemoryStore(),
+		newTestClock().Now,
+	)
+	if err := service.Create("vault.pmv", []byte("password")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	baseline, err := service.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if _, err := service.AddCredential(domain.Credential{
+		Title:    "Entry",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("AddCredential: %v", err)
+	}
+	if err := service.RestoreSnapshot(baseline); err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	if service.IsDirty() {
+		t.Fatal("restored snapshot remained dirty")
+	}
+	credentials, err := service.Credentials()
+	if err != nil {
+		t.Fatalf("Credentials: %v", err)
+	}
+	if len(credentials) != 0 {
+		t.Fatalf("restored credentials = %#v", credentials)
+	}
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock after restore: %v", err)
+	}
+}
+
 func TestVaultServiceConcurrentModificationPreservesDirtyState(
 	t *testing.T,
 ) {

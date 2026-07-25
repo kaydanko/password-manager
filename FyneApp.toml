@@ -1,0 +1,8 @@
+[Details]
+Name = "Ember Vault"
+ID = "io.github.embervault.passwordmanager"
+Version = "0.1.0"
+Build = 1
+
+[Migrations]
+fyneDo = true

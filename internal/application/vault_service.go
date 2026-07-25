@@ -64,6 +64,7 @@ type Service interface {
 	IsDirty() bool
 	State() domain.VaultState
 	Save() error
+	RestoreSnapshot(snapshot domain.Vault) error
 	ChangeMasterPassword(newMasterPassword []byte) error
 	AddCredential(credential domain.Credential) (domain.Credential, error)
 	UpdateCredential(credential domain.Credential) (domain.Credential, error)
@@ -281,6 +282,35 @@ func (service *VaultService) Save() error {
 		service.dirty = false
 	}
 	return saveErr
+}
+
+// RestoreSnapshot replaces a dirty in-memory vault with an exact snapshot
+// captured while the service was clean. It does not write to storage or alter
+// the persisted revision. Presentation controllers use this to make an
+// immediate mutation transactional when its following Save fails.
+func (service *VaultService) RestoreSnapshot(snapshot domain.Vault) error {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if err := service.requireUnlockedLocked(); err != nil {
+		return err
+	}
+	if !service.dirty {
+		return nil
+	}
+
+	candidate := cloneVault(&snapshot)
+	if err := validateVault(candidate); err != nil {
+		clearVault(candidate)
+		return err
+	}
+	if err := validateVaultSize(candidate); err != nil {
+		clearVault(candidate)
+		return err
+	}
+	clearVault(service.vault)
+	service.vault = candidate
+	service.dirty = false
+	return nil
 }
 
 // ChangeMasterPassword creates a fresh salt and derived-key session, persists
