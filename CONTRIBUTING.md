@@ -28,7 +28,7 @@ Fyne's desktop driver uses CGO.
 | Platform | Additional requirements |
 | --- | --- |
 | macOS | Xcode command-line tools |
-| Linux | `gcc libgl1-mesa-dev xorg-dev` |
+| Linux | `gcc libasound2-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev` |
 | Windows | MinGW-w64 (UCRT64) on `PATH` |
 
 ```sh

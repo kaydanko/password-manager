@@ -402,18 +402,29 @@ release. Local verification with Go 1.26.3 found reachable standard-library
 advisories fixed in 1.26.4 and 1.26.5.
 
 `golang.org/x/image` is kept at v0.43.0 or newer to address reachable TIFF
-decoder advisories. CI pins `govulncheck` v1.6.0 and staticcheck 2026.1
-(`honnef.co/go/tools` v0.7.0). No reachable symbol advisory is acceptable at
-release; a standard-library finding must be fixed by the Go toolchain, not
-hidden with a module change.
+decoder advisories. CI pins `govulncheck` v1.10.0 and staticcheck 2026.2.2
+(`honnef.co/go/tools` v0.8.2). Analyzers built against an older Go cannot read
+newer toolchain export data or language versions: staticcheck 2026.1 and
+govulncheck v1.6.0 fail under Go 1.27, so the pins move with the Go release
+CI uses. No reachable symbol advisory is acceptable at release; a
+standard-library finding must be fixed by the Go toolchain, not hidden with a
+module change.
 
 Two direct dependencies were added for ADR-0020 and the guessing policy:
-`github.com/cloudflare/circl` v1.6.1 (BSD-3-Clause), whose `hpke` package
-seals alert records, and `github.com/ccojocar/zxcvbn-go` v1.0.4 (MIT). circl
-v1.6.1 does not validate PSK inputs in `mode_psk` (its `verifyPSKInputs`
-switch uses bitwise ORs of the mode constants), so
+`github.com/cloudflare/circl` (BSD-3-Clause, now v1.6.3), whose `hpke`
+package seals alert records, and `github.com/ccojocar/zxcvbn-go` v1.0.4 (MIT).
+circl up to at least v1.6.3 does not validate PSK inputs in `mode_psk` (its
+`verifyPSKInputs` switch uses bitwise ORs of the mode constants), so
 `internal/cryptography/hpke_psk.go` checks the PSK and `psk_id` itself and is
 tested against the RFC 9180 A.2.2 vector.
+
+The verification record on 2026-12-06 used govulncheck v1.10.0. With the
+local Go 1.27.1 it reported eleven reachable standard-library advisories
+(fixed by Go 1.27.2 to 1.27.4, among them `GO-2026-6604` in `os.Root` on
+Windows) plus two module findings: `GO-2026-4550` in circl v1.6.1 (fixed in
+v1.6.3) and four HTTP/2 advisories in `golang.org/x/net` v0.56.0 (fixed in
+v0.60.0). After updating both modules, the scan under Go 1.27.4 reports no
+reachable vulnerability for the app or `build/releasesign`.
 
 The local verification record on 2026-07-26 used Go 1.26.3 and
 `govulncheck` v1.6.0:

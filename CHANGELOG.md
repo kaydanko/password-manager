@@ -25,6 +25,25 @@ format**.
   free of public-key cryptography and new features have to use hybrid
   post-quantum schemes (AI rule 11).
 
+### Security
+
+- `github.com/cloudflare/circl` v1.6.1 → v1.6.3 (`GO-2026-4550`) and
+  `golang.org/x/net` v0.56.0 → v0.60.0 (four HTTP/2 advisories), with the
+  `x/crypto`, `x/sys` and `x/text` updates they require. govulncheck v1.10.0
+  under Go 1.27.4 reports no reachable vulnerability.
+
+### Fixed
+
+- CI. Linux builds install `libwayland-dev` and `libxkbcommon-dev`, which the
+  GLFW 3.4 that Fyne 2.8 uses needs for its Wayland backend; the build
+  documentation lists them too. The Linux package script no longer rewrites
+  `assets/Icon.png` at 512 px, so packaging on any platform leaves the tracked
+  icons as `make icon` produces them, and the icons are regenerated to match.
+  The Windows resource check inspects the packaged executable
+  (`build/windows/package.sh --keep-stage`) instead of the resource-less one
+  from a plain `go build`. staticcheck moves to 2026.2.2 and govulncheck to
+  v1.10.0, because the old pins cannot analyse code under Go 1.27.
+
 ### Documentation
 
 - The security reference lists every cryptographic component with its

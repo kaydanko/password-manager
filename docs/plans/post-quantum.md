@@ -74,8 +74,8 @@ Checked on 2026-12-06:
     only, no PSK mode;
   - Go 1.27 added `crypto/mldsa` (ML-DSA-44/65/87);
   - `crypto/tls` offers `X25519MLKEM768` by default.
-- circl v1.6.1 (already a dependency) has HPKE with `KEM_XWING` and PSK mode,
-  plus `sign/mldsa`.
+- circl v1.6.3 (already a dependency) has HPKE with `KEM_XWING` and PSK mode,
+  plus `sign/mldsa` and `sign/slhdsa`.
 - Android 17 adds hybrid "PQC APK Signing": a classical key paired with an
   ML-DSA key, still verifiable by older devices through the classical
   signature, and the old classical key cannot simply be reused

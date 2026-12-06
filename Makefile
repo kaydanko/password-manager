@@ -9,8 +9,8 @@ SHELL := /bin/bash
 
 # Pinned analysis tooling. Versions must match .github/workflows/ci.yml so a
 # local pass and a CI pass mean the same thing.
-STATICCHECK_VERSION := v0.7.0
-GOVULNCHECK_VERSION := v1.6.0
+STATICCHECK_VERSION := v0.8.2
+GOVULNCHECK_VERSION := v1.10.0
 GOLANGCI_VERSION    := v2.12.2
 CYCLONEDX_VERSION   := v1.10.0
 WINRES_VERSION      := v0.3.3

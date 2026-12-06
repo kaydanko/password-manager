@@ -523,13 +523,13 @@ storage selection. It does not automate visual assertions or create a vault.
 
 ## Troubleshoot
 
-### Build fails on Linux with OpenGL or X11 errors
+### Build fails on Linux with OpenGL, X11 or Wayland errors
 
 Install the native dependencies and retry:
 
 ```sh
 sudo apt-get update
-sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev
+sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 ```
 
 ### Build fails on Windows with a CGO compiler error

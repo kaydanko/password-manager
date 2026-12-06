@@ -83,7 +83,7 @@ Linux builds also need a C compiler, OpenGL headers, and X11 development
 headers. On Debian or Ubuntu:
 
 ```sh
-sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev
+sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 ```
 
 The first launch creates `vault.pmv` in Fyne's private application storage

@@ -7,9 +7,10 @@
 # can be extracted straight into ~/.local or /usr/local.
 #
 # Fyne's desktop driver uses CGO, so this must run on Linux with a C toolchain
-# and the ALSA/OpenGL/X11 development headers:
+# and the ALSA, OpenGL, X11 and Wayland development headers:
 #
-#   sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev
+#   sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev \
+#     libwayland-dev libxkbcommon-dev
 #
 # Usage: build/linux/package.sh [--skip-tests]
 
@@ -67,11 +68,17 @@ mkdir -p "$payload/bin" "$payload/share/applications" \
   "$payload/share/icons/hicolor/512x512/apps"
 
 step "Generating the icon"
+# The tracked assets use the same parameters as `make icon` and the macOS and
+# Windows scripts, so packaging on any platform leaves them unchanged. The
+# 512 px desktop icon goes straight into the payload.
 go run ./build/icongen \
   --source "$repository_root/logo-app.png" \
-  --output assets/Icon.png --size 512 \
+  --output assets/Icon.png --size 1024 \
   --ui-mark internal/ui/logo_mark.png \
   --ui-mark-source assets/logo-mark-transparent.png
+go run ./build/icongen \
+  --source "$repository_root/logo-app.png" \
+  --output "$payload/share/icons/hicolor/512x512/apps/$APP_ID.png" --size 512
 
 step "Building the executable"
 commit="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
@@ -91,8 +98,7 @@ CGO_ENABLED=1 go build \
   -o "$payload/bin/$BINARY_NAME" \
   ./cmd/password-manager
 
-step "Adding the desktop entry and icon"
-cp assets/Icon.png "$payload/share/icons/hicolor/512x512/apps/$APP_ID.png"
+step "Adding the desktop entry"
 cat > "$payload/share/applications/$APP_ID.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

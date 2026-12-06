@@ -18,7 +18,10 @@
 # will warn on first run. That limitation is the Windows counterpart of the
 # macOS one recorded in docs/adr/0012-ad-hoc-signed-macos-installer.md.
 #
-# Usage: build/windows/package.sh [--skip-tests]
+# Usage: build/windows/package.sh [--skip-tests] [--keep-stage]
+#
+# --keep-stage leaves the unpacked payload, including the packaged
+# password-manager.exe, in dist/stage so CI can inspect its resources.
 
 set -euo pipefail
 
@@ -29,9 +32,11 @@ repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repository_root"
 
 skip_tests=0
+keep_stage=0
 for argument in "$@"; do
   case "$argument" in
     --skip-tests) skip_tests=1 ;;
+    --keep-stage) keep_stage=1 ;;
     *)
       printf 'unknown argument: %s\n' "$argument" >&2
       exit 2
@@ -215,7 +220,11 @@ INSTALL
   artifact="$portable"
 fi
 
-rm -rf "$staging_root"
+if [ "$keep_stage" -eq 0 ]; then
+  rm -rf "$staging_root"
+else
+  printf 'Kept the payload in %s\n' "$payload"
+fi
 
 step "Result"
 if command -v sha256sum >/dev/null 2>&1; then

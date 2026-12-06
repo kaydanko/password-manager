@@ -15,7 +15,7 @@ Xcode command-line tools. On Debian or Ubuntu, install Fyne's native build
 requirements:
 
 ```sh
-sudo apt-get install gcc libgl1-mesa-dev xorg-dev
+sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 ```
 
 Windows source builds need a CGO-capable MinGW-w64 compiler on `PATH`.

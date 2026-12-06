@@ -28,21 +28,21 @@ jobs:
       - name: Install Fyne Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes gcc libasound2-dev libgl1-mesa-dev xorg-dev
+          sudo apt-get install --yes gcc libasound2-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 
       - name: Cache analysis tools
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/go-tools
-          key: go-tools-${{ runner.os }}-staticcheck-v0.7.0-govulncheck-v1.6.0
+          key: go-tools-${{ runner.os }}-staticcheck-v0.8.2-govulncheck-v1.10.0
 
       - name: Install pinned analysis tools
         env:
           GOBIN: ${{ runner.temp }}/go-tools
         run: |
           mkdir -p "$GOBIN"
-          test -x "$GOBIN/staticcheck" || go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
-          test -x "$GOBIN/govulncheck" || go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
+          test -x "$GOBIN/staticcheck" || go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          test -x "$GOBIN/govulncheck" || go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
 
       - name: Check formatting
         run: |
@@ -118,7 +118,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes gcc libasound2-dev libgl1-mesa-dev xorg-dev
+          sudo apt-get install --yes gcc libasound2-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 
       - name: Install MinGW-w64 for Fyne
         if: runner.os == 'Windows'
@@ -167,15 +167,18 @@ jobs:
         shell: bash
         run: |
           export PATH="/c/Program Files (x86)/NSIS:$PATH"
-          build/windows/package.sh --skip-tests
+          build/windows/package.sh --skip-tests --keep-stage
 
+      # Inspect the packaged executable in dist/stage. The plain `go build`
+      # above leaves a resource-less password-manager.exe in the repository
+      # root, which is not what ships.
       - name: Confirm the executable carries its icon and version resources
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse -Filter password-manager.exe |
+          $exe = Get-ChildItem -Path dist/stage -Recurse -Filter password-manager.exe |
             Select-Object -First 1
-          if (-not $exe) { throw 'password-manager.exe not found' }
+          if (-not $exe) { throw 'packaged password-manager.exe not found in dist/stage' }
           $info = (Get-Item $exe.FullName).VersionInfo
           if ($info.CompanyName -ne 'Syntrope') {
             throw "CompanyName was '$($info.CompanyName)', expected 'Syntrope'"
