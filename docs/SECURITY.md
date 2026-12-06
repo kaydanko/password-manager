@@ -34,6 +34,9 @@ do not defend.
 - Acoustic PMA2 records contain no vault name, key, password, or credential
   data and are each sealed with HPKE in PSK mode to a paired listener's key
   and pairing secret.
+- The vault path uses symmetric cryptography only, so Shor's algorithm has
+  nothing to break there; release manifests are signed with Ed25519 and
+  ML-DSA-65 ([quantum computers](#quantum-computers-and-ai-assisted-guessing)).
 - New master and duress passwords must be at least 12 characters and must not
   be among the guesses that dictionary and pattern tools try first.
 
@@ -274,6 +277,28 @@ speaker-to-microphone FSK qualification has been completed.
 
 ## Quantum computers and AI-assisted guessing
 
+A large quantum computer breaks RSA and elliptic-curve cryptography with
+Shor's algorithm. Against symmetric keys and hash functions it only has
+Grover's algorithm, which leaves a 256-bit key about 128-bit security. Every
+use of cryptography in the project, sorted by that difference:
+
+| Component | Algorithms | Against a quantum computer |
+| --- | --- | --- |
+| Vault key from the master password | Argon2id v1.3, 256-bit output | Symmetric; each guess is still a full Argon2id run |
+| Vault, decoy vault and `.backup` files | XChaCha20-Poly1305, 256-bit key | Symmetric, about 128-bit |
+| Biometric vault key | macOS Keychain, Windows DPAPI, Android Keystore AES-256-GCM | Symmetric at rest |
+| Acoustic duress alert (PMA2) | HPKE `mode_psk`: X25519 plus a 256-bit pairing secret | X25519 breaks; a recording stays closed while the pairing secret is secret |
+| Desktop release manifest (`SHA256SUMS`) | Ed25519 and ML-DSA-65 (FIPS 204), both required | Post-quantum through ML-DSA-65 |
+| Android APK | RSA-4096 with a v3 rotation lineage | Classical only, not covered |
+
+The app makes no network connections and has no sync or sharing, so no
+traffic exists to record for later decryption. `tests/architecture_test.go`
+fails the build when code imports RSA, elliptic-curve or HPKE packages
+anywhere not on its reviewed list, and that list matches this table. New
+features that need public keys must use a hybrid ML-KEM-768 + X25519 KEM or
+Ed25519 + ML-DSA-65 signatures ([AI rules](AI_RULES.md), rule 11). The
+coverage plan is in [plans/post-quantum.md](plans/post-quantum.md).
+
 ### The vault
 
 The vault uses only symmetric cryptography: Argon2id turns the master password
@@ -336,12 +361,36 @@ ML-KEM-512 ciphertext is 768 bytes, about eight times the whole record, and
 two such records would not play within the three-second bound
 ([ADR-0020](adr/0020-pma2-hpke-psk-duress-alert.md)).
 
+### Release signatures
+
+A checksum only proves that a download matches the published list; whoever
+can change the release page can change both. From the first release signed
+under [ADR-0021](adr/0021-hybrid-post-quantum-release-signatures.md),
+`SHA256SUMS` carries two detached signatures, `SHA256SUMS.ed25519.sig` and
+`SHA256SUMS.mldsa65.sig`, made with keys whose public halves are committed in
+`build/releasesign/keys/`. A manifest is valid only if both verify, so a
+forger needs to break Ed25519 and ML-DSA-65 at once. A quantum computer
+breaks only the first. How to verify, with the project's tool or with OpenSSL
+3.5 or newer, is in
+[the how-to guide](HOW_TO.md#verify-a-release-download).
+
+Public-key fingerprints (SHA-256 of the PKIX DER encoding):
+
+| Key | Fingerprint |
+| --- | --- |
+| Ed25519 | `78952b8fdd27b00b725cb3ae2b796978e590fd16b6f93db399b6eeb24c92cedc` |
+| ML-DSA-65 | `625fa8d3ad9b438d46bb5ff5c47c6936bbb92afa7409b92c7a160b3c20b337df` |
+
+The app has no self-update, so the signatures protect people who verify a
+download before installing it.
+
 ### Not covered
 
 - The Android APK is signed with RSA-4096, and a large quantum computer could
-  forge RSA signatures. This project does not use a post-quantum signature.
-  Published SHA-256 checksums rely on a hash function, which Grover weakens
-  only to about 128-bit security.
+  forge RSA signatures. Android 17 adds hybrid RSA or EC plus ML-DSA APK
+  signing; the project will adopt it once `apksigner` documents signing with
+  a self-managed key (phase 2 of the plan).
+- Releases made before ADR-0021 have unsigned checksums only.
 - Malware on the device, a hostile operating system, and shoulder surfing are
   outside the threat model with or without quantum computers.
 

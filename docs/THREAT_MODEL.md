@@ -91,6 +91,12 @@ The design aims to:
    `x/image`, circl (`hpke` for alert records), zxcvbn-go (password
    estimator), the compiler, and the operating system are trusted
    dependencies and must be kept patched.
+9. **Release publisher to downloader.** The release page and its host are
+   untrusted. A download is trusted only if `SHA256SUMS` carries valid
+   Ed25519 and ML-DSA-65 signatures from the keys pinned in the repository
+   ([ADR-0021](adr/0021-hybrid-post-quantum-release-signatures.md)). The
+   private keys are outside the repository and CI; whoever holds them can
+   sign a release. Android updates rely on the APK signature instead.
 
 There is no application network boundary in v0.1 because the product has no
 account or sync protocol. The opt-in acoustic output is a one-way external

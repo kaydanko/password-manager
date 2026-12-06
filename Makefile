@@ -31,6 +31,13 @@ CORE_PKGS := ./internal/application/... ./internal/cryptography/... \
 	./internal/platform/... ./internal/storage/...
 COVERAGE_FLOOR ?= 75
 
+# Release signing (ADR-0021). The tool is a separate Go module so the app
+# keeps its Go floor; the private keys live outside the repository.
+RELEASESIGN_DIR := $(CURDIR)/build/releasesign
+RELEASE_PUBKEYS := $(RELEASESIGN_DIR)/keys
+RELEASE_KEYS    ?= $(HOME)/.config/syntrope/keys/release-signing
+RELEASE_SUMS    := $(DIST_DIR)/SHA256SUMS
+
 export CGO_ENABLED := 1
 
 .PHONY: help
@@ -62,7 +69,7 @@ build: ## Build the desktop executable into dist/
 # --------------------------------------------------------------------- gates
 
 .PHONY: check
-check: verify-fmt verify-tidy test test-race vet lint vuln fuzz ## Run every gate
+check: verify-fmt verify-tidy test test-race vet lint vuln fuzz releasesign-check ## Run every gate
 	@echo ""
 	@echo "All gates passed."
 
@@ -173,6 +180,29 @@ icon: ## Regenerate every icon derived from logo-app.png
 	  --windows-runtime-icon internal/ui/windows_app_icon.png \
 	  --ui-mark internal/ui/logo_mark.png \
 	  --ui-mark-source assets/logo-mark-transparent.png
+
+.PHONY: releasesign-check
+releasesign-check: $(TOOLS_DIR)/staticcheck ## Vet, test and lint the release-signing tool
+	cd $(RELEASESIGN_DIR) && go mod verify && go vet ./... && \
+		go test -count=1 ./... && $(TOOLS_DIR)/staticcheck ./...
+
+.PHONY: release-sums
+release-sums: ## Write dist/SHA256SUMS for this version's artifacts
+	@cd $(DIST_DIR) && ls PasswordManager-$(VERSION)-* >/dev/null && \
+		shasum -a 256 PasswordManager-$(VERSION)-* > SHA256SUMS && cat SHA256SUMS
+
+.PHONY: release-sign
+release-sign: ## Sign dist/SHA256SUMS with Ed25519 + ML-DSA-65 (RELEASE_KEYS=dir)
+	@case "$$(cd "$(RELEASE_KEYS)" 2>/dev/null && pwd -P)/" in \
+		"$$(pwd -P)/"*) echo "RELEASE_KEYS must be outside the repository"; exit 1;; \
+	esac
+	cd $(RELEASESIGN_DIR) && go run . sign -keys "$(RELEASE_KEYS)" \
+		-pub "$(RELEASE_PUBKEYS)" "$(RELEASE_SUMS)"
+
+.PHONY: release-verify
+release-verify: ## Verify both signatures on dist/SHA256SUMS
+	cd $(RELEASESIGN_DIR) && go run . verify -pub "$(RELEASE_PUBKEYS)" "$(RELEASE_SUMS)"
+	cd $(DIST_DIR) && shasum -a 256 -c SHA256SUMS
 
 .PHONY: sbom
 sbom: $(TOOLS_DIR)/cyclonedx-gomod ## Generate a CycloneDX SBOM

@@ -7,6 +7,9 @@ professional security audit. Do not treat it as audited software for
 high-value or regulated secrets. How the vault and the acoustic alert fare
 against quantum computers and model-assisted password guessing is in
 [the security reference](docs/SECURITY.md#quantum-computers-and-ai-assisted-guessing).
+Release manifests are signed with Ed25519 and ML-DSA-65; check both before
+installing a download
+([how to verify](docs/HOW_TO.md#verify-a-release-download)).
 
 The Android APK is signed with the project's release key, rotated from the
 public gomobile debug key that signed 0.1.0 and 0.2.0, and is not debuggable.

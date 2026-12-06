@@ -11,6 +11,28 @@ format**.
 
 ## [Unreleased]
 
+### Added
+
+- Post-quantum release signatures. `build/releasesign` signs `SHA256SUMS`
+  with an Ed25519 key and an ML-DSA-65 (FIPS 204) key, and a manifest
+  verifies only if both signatures do, so a quantum computer that breaks
+  Ed25519 still cannot forge a release. The public keys are pinned in the
+  repository; OpenSSL 3.5 or newer can verify without the tool. New `make`
+  targets: `release-sums`, `release-sign`, `release-verify`,
+  `releasesign-check` ([ADR-0021](docs/adr/0021-hybrid-post-quantum-release-signatures.md)).
+- An architecture test that fails the build when code imports RSA,
+  elliptic-curve or HPKE packages outside a reviewed list, so the vault stays
+  free of public-key cryptography and new features have to use hybrid
+  post-quantum schemes (AI rule 11).
+
+### Documentation
+
+- The security reference lists every cryptographic component with its
+  exposure to a quantum computer. The coverage plan is in
+  `docs/plans/post-quantum.md`.
+
+**Vault format:** unchanged.
+
 ## [0.3.0] - 2026-12-06
 
 Android 0.2.0 (versionCode 2) was an interim APK built from part of these

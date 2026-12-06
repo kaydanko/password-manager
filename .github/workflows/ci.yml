@@ -82,6 +82,14 @@ jobs:
       - name: Fuzz PMV1 opening
         run: go test ./internal/storage -run='^$' -fuzz='^FuzzOpen$' -fuzztime=2s
 
+      - name: Test the release-signing tool
+        working-directory: build/releasesign
+        run: |
+          go mod verify
+          go vet ./...
+          go test -count=1 ./...
+          "${RUNNER_TEMP}/go-tools/staticcheck" ./...
+
       - name: Fuzz acoustic alert framing
         run: go test ./internal/platform/acousticalert -run='^$' -fuzz='^FuzzFrameBits$' -fuzztime=2s
 

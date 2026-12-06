@@ -36,6 +36,16 @@ Security-sensitive convenience shortcuts are not acceptable.
    copies cannot be reliably zeroized.
 10. Never add sync, biometrics, browser integration, recovery, telemetry, or
     network access without updating architecture and threat boundaries first.
+11. Never add public-key cryptography that a quantum computer breaks on its
+    own. New key establishment uses a hybrid ML-KEM-768 + X25519 KEM (HPKE
+    `MLKEM768X25519`, also called X-Wing); new signatures pair Ed25519 with
+    ML-DSA-65 and require both to verify. Data protected by a password or a
+    stored key stays symmetric (Argon2id, XChaCha20-Poly1305); do not add a
+    post-quantum layer where no public key exists. Every exception needs an
+    ADR and an entry in `quantumVulnerableAllowlist` in
+    `tests/architecture_test.go`, which fails the build otherwise. Product
+    text may claim only what [SECURITY.md](SECURITY.md#quantum-computers-and-ai-assisted-guessing)
+    lists.
 
 ## Change workflow
 

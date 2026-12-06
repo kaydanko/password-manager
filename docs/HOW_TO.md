@@ -308,6 +308,77 @@ Only do that for a build whose origin you trust, such as one you built
 yourself. Publishing a download link requires an Apple Developer ID
 certificate and notarization, which this project does not have.
 
+## Verify a release download
+
+Releases signed under
+[ADR-0021](adr/0021-hybrid-post-quantum-release-signatures.md) publish
+`SHA256SUMS` with two signatures, `SHA256SUMS.ed25519.sig` and
+`SHA256SUMS.mldsa65.sig`. Download all three next to the artefact. Take the
+two public keys from this repository (`build/releasesign/keys/`), not from
+the release page, and compare their fingerprints with the ones in
+[the security reference](SECURITY.md#release-signatures).
+
+With Go 1.27 or newer and a checkout of the repository:
+
+```sh
+cd build/releasesign
+go run . fingerprint
+go run . verify /path/to/download/SHA256SUMS
+```
+
+With OpenSSL 3.5 or newer, from the download directory, where `KEYS` is the
+repository's `build/releasesign/keys`:
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey "$KEYS/release-ed25519.pub.pem" \
+  -in SHA256SUMS -sigfile SHA256SUMS.ed25519.sig
+openssl pkeyutl -verify -rawin -pubin -inkey "$KEYS/release-mldsa65.pub.pem" \
+  -in SHA256SUMS -sigfile SHA256SUMS.mldsa65.sig
+openssl pkey -pubin -in "$KEYS/release-mldsa65.pub.pem" -outform DER | shasum -a 256
+```
+
+Both commands must print `Signature Verified Successfully`. Then check the
+artefact itself:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+If either signature fails, do not install the download.
+
+## Sign a release
+
+The maintainer signs once per release, after building every artefact into
+`dist/`:
+
+```sh
+make release-sums
+make release-sign
+make release-verify
+```
+
+`release-sign` reads the private keys from
+`~/.config/syntrope/keys/release-signing`, or from `RELEASE_KEYS=dir`, and
+refuses a directory inside the repository, a key file other users can read,
+or keys that do not match the committed public keys. Publish `SHA256SUMS`
+and both `.sig` files with the artefacts.
+
+The keys are made once, offline, and never replaced without announcing the
+new fingerprints through a channel people already trust:
+
+```sh
+cd build/releasesign
+go run . keygen -dir ~/.config/syntrope/keys/release-signing
+cp ~/.config/syntrope/keys/release-signing/*.pub.pem keys/
+go run . fingerprint
+```
+
+Commit the two `.pub.pem` files, copy the printed fingerprints into
+[the security reference](SECURITY.md#release-signatures), and keep an offline
+copy of the two `.key.pem` files, for example on an encrypted drive. A lost
+key means new keys and new pins; a stolen one lets the holder sign releases
+that verify until the pins change.
+
 ## Back up the encrypted vault
 
 1. Open **Security & backup** and copy the displayed

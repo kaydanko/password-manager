@@ -15,7 +15,12 @@ Implemented in v0.3:
 - add, edit, delete, search, and copy credentials;
 - generate passwords with cryptographically secure randomness;
 - configurable inactivity locking and conditional clipboard clearing;
-- PMV1 encryption with Argon2id v1.3 and XChaCha20-Poly1305;
+- PMV1 encryption with Argon2id v1.3 and XChaCha20-Poly1305, 256-bit
+  symmetric cryptography only, so the vault holds no public key for a quantum
+  computer to break
+  ([what is covered](docs/SECURITY.md#quantum-computers-and-ai-assisted-guessing));
+- release manifests signed with both Ed25519 and the post-quantum ML-DSA-65
+  (FIPS 204), each required, for releases made after ADR-0021;
 - atomic local persistence, encrypted previous-revision backup, and
   cooperative multi-process conflict detection;
 - opt-in Touch ID unlock on macOS, Windows Hello unlock on Windows, and

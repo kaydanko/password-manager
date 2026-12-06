@@ -484,6 +484,173 @@ func TestNoNetworkAccess(t *testing.T) {
 	}
 }
 
+// quantumVulnerablePackages are the imports that provide public-key
+// cryptography a large quantum computer breaks with Shor's algorithm: RSA,
+// finite-field and elliptic-curve Diffie-Hellman, and elliptic-curve
+// signatures. The value names the problem in failure output.
+//
+// Hybrid post-quantum constructions are on this list too when they only
+// arrive through a generic package (crypto/hpke and circl's hpke offer both
+// classical and hybrid KEMs), because an import alone cannot tell which KEM a
+// file selects. Their uses are listed in quantumVulnerableAllowlist with the
+// ADR that reviewed the KEM choice.
+var quantumVulnerablePackages = map[string]string{
+	"crypto/dsa":                        "finite-field DSA",
+	"crypto/ecdh":                       "elliptic-curve Diffie-Hellman",
+	"crypto/ecdsa":                      "elliptic-curve signatures",
+	"crypto/ed25519":                    "elliptic-curve signatures",
+	"crypto/elliptic":                   "elliptic-curve arithmetic",
+	"crypto/hpke":                       "HPKE, classical or hybrid KEM",
+	"crypto/rsa":                        "RSA",
+	"golang.org/x/crypto/curve25519":    "elliptic-curve Diffie-Hellman",
+	"golang.org/x/crypto/ed25519":       "elliptic-curve signatures",
+	"golang.org/x/crypto/nacl/box":      "elliptic-curve public-key encryption",
+	"golang.org/x/crypto/nacl/sign":     "elliptic-curve signatures",
+	"golang.org/x/crypto/openpgp":       "RSA and elliptic-curve OpenPGP",
+	"golang.org/x/crypto/ssh":           "RSA and elliptic-curve SSH keys",
+	"github.com/cloudflare/circl/hpke":  "HPKE, classical or hybrid KEM",
+	"github.com/cloudflare/circl/dh":    "elliptic-curve Diffie-Hellman",
+	"github.com/cloudflare/circl/ecc":   "elliptic-curve arithmetic",
+	"github.com/cloudflare/circl/sign":  "signatures, classical or post-quantum",
+	"github.com/cloudflare/circl/kem":   "KEMs, classical or post-quantum",
+	"github.com/cloudflare/circl/group": "prime-order groups",
+}
+
+// quantumException records one reviewed use of a quantum-vulnerable package.
+type quantumException struct {
+	// file is the module-relative path of the importing file.
+	file string
+	// importPath is the reviewed import.
+	importPath string
+	// requires lists imports the same file must also have, so a hybrid
+	// construction cannot silently lose its post-quantum half.
+	requires []string
+	// reason names the decision record that accepted the use.
+	reason string
+}
+
+// quantumVulnerableAllowlist is the complete list of places where the code
+// may use public-key cryptography that a quantum computer breaks. Each entry
+// names the ADR that reviewed it. docs/SECURITY.md lists the same uses for
+// readers; keep the two in step.
+var quantumVulnerableAllowlist = []quantumException{
+	{
+		file:       "internal/cryptography/hpke_psk.go",
+		importPath: "github.com/cloudflare/circl/hpke",
+		reason: "ADR-0020: PMA2 alert records; a post-quantum KEM does not " +
+			"fit the 97-byte acoustic record, and HPKE mode_psk keeps a " +
+			"recording closed while the 256-bit pairing secret is secret",
+	},
+	{
+		file:       "internal/cryptography/hpke_psk.go",
+		importPath: "golang.org/x/crypto/curve25519",
+		reason: "ADR-0020: rejects low-order X25519 receiver keys before " +
+			"they reach HPKE",
+	},
+	{
+		file:       "build/releasesign/releasesign.go",
+		importPath: "crypto/ed25519",
+		requires:   []string{"crypto/mldsa"},
+		reason: "ADR-0021: release manifests carry an Ed25519 and an " +
+			"ML-DSA-65 signature, and both must verify",
+	},
+	{
+		file:       "build/releasesign/releasesign_test.go",
+		importPath: "crypto/ed25519",
+		requires:   []string{"crypto/mldsa"},
+		reason:     "ADR-0021: tests of the hybrid release signature",
+	},
+	{
+		file:       "build/android/package_script_test.go",
+		importPath: "crypto/rsa",
+		reason: "ADR-0019: checks the RSA proof of rotation in the APK " +
+			"signing lineage; post-quantum APK signing waits for Android " +
+			"tooling (docs/plans/post-quantum.md, phase 2)",
+	},
+}
+
+// quantumVulnerableKind returns the problem description for an import, or
+// false when the import provides no quantum-vulnerable public-key crypto.
+func quantumVulnerableKind(importPath string) (string, bool) {
+	for prefix, kind := range quantumVulnerablePackages {
+		if importPath == prefix || strings.HasPrefix(importPath, prefix+"/") {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
+// TestQuantumVulnerablePublicKeyIsReviewed keeps the public post-quantum
+// claims true as the code grows. The vault uses symmetric cryptography only,
+// and every public-key primitive that a quantum computer breaks appears only
+// where an ADR accepted it. New key establishment must use a hybrid
+// ML-KEM-768 + X25519 KEM and new signatures must pair Ed25519 with
+// ML-DSA-65 (docs/AI_RULES.md rule 11); either way the change starts with a
+// new allowlist entry and its decision record.
+func TestQuantumVulnerablePublicKeyIsReviewed(t *testing.T) {
+	type key struct{ file, importPath string }
+	allowed := make(map[key]quantumException, len(quantumVulnerableAllowlist))
+	for _, exception := range quantumVulnerableAllowlist {
+		allowed[key{exception.file, exception.importPath}] = exception
+	}
+	used := make(map[key]bool)
+
+	for _, file := range collectGoFiles(t) {
+		imports := make(map[string]bool, len(file.imports))
+		for _, importPath := range file.imports {
+			imports[importPath] = true
+		}
+		for _, importPath := range file.imports {
+			kind, vulnerable := quantumVulnerableKind(importPath)
+			if !vulnerable {
+				continue
+			}
+			exception, ok := allowed[key{file.relPath, importPath}]
+			if !ok {
+				t.Errorf(
+					"unreviewed quantum-vulnerable public-key cryptography\n"+
+						"  file:    %s\n"+
+						"  imports: %s (%s)\n"+
+						"  A large quantum computer breaks this with Shor's "+
+						"algorithm. Use a hybrid ML-KEM-768 + X25519 KEM for "+
+						"key establishment or Ed25519 + ML-DSA-65 for "+
+						"signatures, then record the decision in an ADR and "+
+						"add an entry to quantumVulnerableAllowlist.",
+					file.relPath, importPath, kind,
+				)
+				continue
+			}
+			used[key{file.relPath, importPath}] = true
+			for _, required := range exception.requires {
+				if !imports[required] {
+					t.Errorf(
+						"hybrid construction lost its post-quantum half\n"+
+							"  file:     %s\n"+
+							"  imports:  %s\n"+
+							"  missing:  %s\n"+
+							"  decision: %s",
+						file.relPath, importPath, required, exception.reason,
+					)
+				}
+			}
+		}
+	}
+
+	for _, exception := range quantumVulnerableAllowlist {
+		if !used[key{exception.file, exception.importPath}] {
+			t.Errorf(
+				"stale quantum allowlist entry\n"+
+					"  file:    %s\n"+
+					"  imports: %s\n"+
+					"  The file no longer imports this package. Remove the "+
+					"entry so the list keeps matching the code and "+
+					"docs/SECURITY.md.",
+				exception.file, exception.importPath,
+			)
+		}
+	}
+}
+
 // TestDomainHasNoThirdPartyDependencies keeps the innermost layer free of
 // vendor lock-in: entities must be expressible with the standard library
 // alone, which is what makes them portable to any future interface or storage.

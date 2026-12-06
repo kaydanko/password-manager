@@ -43,6 +43,7 @@ be evaluated against the original forces rather than guessed at.
 | [0018](0018-android-biometric-bridge.md) | Android biometric unlock through a Java bridge in classes2.dex | Accepted |
 | [0019](0019-android-release-key-rotation.md) | Sign the Android APK with a release key rotated from the gomobile key | Accepted |
 | [0020](0020-pma2-hpke-psk-duress-alert.md) | Seal duress alerts with HPKE in PSK mode (PMA2) | Accepted |
+| [0021](0021-hybrid-post-quantum-release-signatures.md) | Sign release manifests with Ed25519 and ML-DSA-65 | Accepted |
 
 ## Template
 
