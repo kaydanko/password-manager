@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted
+Accepted. The re-signing with gomobile's debug certificate described under
+Consequences is replaced by [ADR-0019](0019-android-release-key-rotation.md):
+the APK is now signed with a release key rotated from that certificate.
 
 ## Context
 

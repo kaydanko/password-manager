@@ -1,4 +1,4 @@
-// Package acousticalert frames opaque encrypted PMA1 records and modulates
+// Package acousticalert frames opaque encrypted PMA2 records and modulates
 // them as deterministic FSK PCM. It deliberately has no knowledge of vaults,
 // sessions, credentials, or the plaintext protected by the records.
 package acousticalert
@@ -9,12 +9,12 @@ import (
 )
 
 const (
-	// PMA1 version 1 has a fixed 7-byte header and a fixed 90-byte sealed box.
+	// PMA2 version 2 has a fixed 7-byte header and a fixed 90-byte HPKE box.
 	RecordLength        = 97
 	RequiredRecordCount = 2
 
 	flagByte           = byte(0x7e)
-	wireVersion        = byte(1)
+	wireVersion        = byte(2)
 	wireHeaderLength   = 7
 	sealedRecordLength = 90
 	fcsLength          = 2
@@ -33,7 +33,7 @@ var (
 	ErrInvalidRecordVersion = errors.New("unsupported acoustic alert record version")
 )
 
-var recordMagic = [4]byte{'P', 'M', 'A', '1'}
+var recordMagic = [4]byte{'P', 'M', 'A', '2'}
 
 // CRC16X25 returns the RFC-1662 16-bit FCS value: reflected polynomial
 // 0x8408, initial value 0xffff, and complemented result.
@@ -52,7 +52,7 @@ func CRC16X25(data []byte) uint16 {
 	return ^fcs
 }
 
-// FrameBits wraps one exact PMA1 version 1 record in RFC-1662-style flags,
+// FrameBits wraps one exact PMA2 version 2 record in RFC-1662-style flags,
 // appends the FCS low byte first, emits octets least-significant bit first,
 // and inserts a zero after every run of five one bits between the flags.
 func FrameBits(record []byte) ([]byte, error) {

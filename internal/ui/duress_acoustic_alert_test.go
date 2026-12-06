@@ -12,17 +12,23 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-func listenerPublicKeyFixture() ([32]byte, string) {
-	var publicKey [32]byte
+// pairingCodeFixture is a receiver's pairing code: a valid X25519 public key
+// followed by a 32-byte pairing secret, as unpadded Base64URL.
+func pairingCodeFixture() (publicKey, secret [32]byte, encoded string) {
 	for index := range publicKey {
 		publicKey[index] = byte(index + 1)
+		secret[index] = byte(0x80 + index)
 	}
-	return publicKey, base64.RawURLEncoding.EncodeToString(publicKey[:])
+	return publicKey, secret, encodePairingCode(publicKey, secret)
+}
+
+func encodePairingCode(publicKey, secret [32]byte) string {
+	return base64.RawURLEncoding.EncodeToString(append(publicKey[:], secret[:]...))
 }
 
 func pairAlertFixture(t *testing.T, shell *Application, fill byte) {
 	t.Helper()
-	_, encoded := listenerPublicKeyFixture()
+	_, _, encoded := pairingCodeFixture()
 	if err := shell.pairDuressAcousticAlert(
 		encoded,
 		bytes.NewReader(bytes.Repeat([]byte{fill}, 16)),
@@ -49,8 +55,8 @@ func renderedObjectText(root fyne.CanvasObject) string {
 func TestDuressAcousticAlertPreferenceRoundTrip(t *testing.T) {
 	shell, cleanup := newSecretsShell(t)
 	defer cleanup()
-	publicKey, canonical := listenerPublicKeyFixture()
-	padded := base64.URLEncoding.EncodeToString(publicKey[:])
+	publicKey, secret, canonical := pairingCodeFixture()
+	padded := base64.URLEncoding.EncodeToString(append(publicKey[:], secret[:]...))
 	deviceBytes := bytes.Repeat([]byte{0xa5}, 16)
 
 	if err := shell.pairDuressAcousticAlert(
@@ -60,9 +66,9 @@ func TestDuressAcousticAlertPreferenceRoundTrip(t *testing.T) {
 		t.Fatalf("pair acoustic alert: %v", err)
 	}
 	if got := shell.preferences.String(
-		preferenceDuressAcousticAlertPublicKey,
+		preferenceDuressAcousticAlertPairingCode,
 	); got != canonical {
-		t.Fatalf("stored public key = %q, want canonical %q", got, canonical)
+		t.Fatalf("stored pairing code = %q, want canonical %q", got, canonical)
 	}
 	if got := shell.preferences.String(
 		preferenceDuressAcousticAlertDeviceID,
@@ -77,8 +83,8 @@ func TestDuressAcousticAlertPreferenceRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("validated enabled pairing was not returned")
 	}
-	if config.ListenerPublicKey != publicKey {
-		t.Fatal("round-trip changed listener public key")
+	if config.ListenerPublicKey != publicKey || config.PairingSecret != secret {
+		t.Fatal("round-trip changed the listener public key or pairing secret")
 	}
 	if !bytes.Equal(config.DeviceID[:], deviceBytes) {
 		t.Fatalf("round-trip device ID = %x, want %x", config.DeviceID, deviceBytes)
@@ -93,9 +99,10 @@ func TestDuressAcousticAlertPreferenceRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDuressAcousticAlertRejectsInvalidPublicKey(t *testing.T) {
+func TestDuressAcousticAlertRejectsInvalidPairingCode(t *testing.T) {
 	shell, cleanup := newSecretsShell(t)
 	defer cleanup()
+	publicKey, _, _ := pairingCodeFixture()
 
 	tests := []struct {
 		name  string
@@ -104,13 +111,23 @@ func TestDuressAcousticAlertRejectsInvalidPublicKey(t *testing.T) {
 	}{
 		{
 			name:  "base64",
-			value: strings.Repeat("A", listenerPublicKeyRawBase64URLLength-1) + "!",
+			value: strings.Repeat("A", pairingCodeRawBase64URLLength-1) + "!",
 			want:  duressAcousticAlertInvalidEncoding,
 		},
 		{
 			name:  "length",
-			value: base64.RawURLEncoding.EncodeToString(make([]byte, 31)),
+			value: base64.RawURLEncoding.EncodeToString(make([]byte, 63)),
 			want:  duressAcousticAlertInvalidLength,
+		},
+		{
+			name:  "PMA1 public key",
+			value: base64.RawURLEncoding.EncodeToString(publicKey[:]),
+			want:  duressAcousticAlertLegacyKey,
+		},
+		{
+			name:  "padded PMA1 public key",
+			value: base64.URLEncoding.EncodeToString(publicKey[:]),
+			want:  duressAcousticAlertLegacyKey,
 		},
 	}
 	for _, test := range tests {
@@ -123,48 +140,47 @@ func TestDuressAcousticAlertRejectsInvalidPublicKey(t *testing.T) {
 				t.Fatalf("error = %v, want stable copy %q", err, test.want)
 			}
 			if shell.preferences.Bool(preferenceDuressAcousticAlertEnabled) {
-				t.Fatal("invalid public key enabled acoustic alerts")
+				t.Fatal("an invalid pairing code enabled acoustic alerts")
 			}
 			if got := shell.preferences.String(
-				preferenceDuressAcousticAlertPublicKey,
+				preferenceDuressAcousticAlertPairingCode,
 			); got != "" {
-				t.Fatalf("invalid public key was persisted as %q", got)
+				t.Fatalf("an invalid pairing code was persisted as %q", got)
 			}
 		})
 	}
 }
 
-func TestDuressAcousticAlertRejectsLowOrderPublicKeyAtPairing(t *testing.T) {
+func TestDuressAcousticAlertRejectsUnusablePairingValues(t *testing.T) {
 	shell, cleanup := newSecretsShell(t)
 	defer cleanup()
+	validKey, validSecret, _ := pairingCodeFixture()
 	tests := []struct {
 		name      string
 		publicKey [32]byte
+		secret    [32]byte
+		want      string
 	}{
-		{name: "all zero"},
-		{name: "one", publicKey: [32]byte{1}},
+		{name: "all-zero key", secret: validSecret, want: duressAcousticAlertInvalidKey},
+		{name: "low-order key", publicKey: [32]byte{1}, secret: validSecret, want: duressAcousticAlertInvalidKey},
+		{name: "all-zero secret", publicKey: validKey, want: duressAcousticAlertInvalidSecret},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			encoded := base64.RawURLEncoding.EncodeToString(test.publicKey[:])
 			err := shell.pairDuressAcousticAlert(
-				encoded,
+				encodePairingCode(test.publicKey, test.secret),
 				bytes.NewReader(make([]byte, 16)),
 			)
-			if err == nil || err.Error() != duressAcousticAlertInvalidKey {
-				t.Fatalf(
-					"pairing error = %v, want stable copy %q",
-					err,
-					duressAcousticAlertInvalidKey,
-				)
+			if err == nil || err.Error() != test.want {
+				t.Fatalf("pairing error = %v, want stable copy %q", err, test.want)
 			}
 			if shell.preferences.Bool(preferenceDuressAcousticAlertEnabled) {
-				t.Fatal("low-order public key enabled acoustic alerts")
+				t.Fatal("an unusable pairing enabled acoustic alerts")
 			}
 			if got := shell.preferences.String(
-				preferenceDuressAcousticAlertPublicKey,
+				preferenceDuressAcousticAlertPairingCode,
 			); got != "" {
-				t.Fatalf("low-order public key was persisted as %q", got)
+				t.Fatalf("an unusable pairing was persisted as %q", got)
 			}
 		})
 	}
@@ -174,7 +190,7 @@ func TestDuressAcousticAlertRejectsUnexpectedEncodedLengthBeforeDecode(
 	t *testing.T,
 ) {
 	hugeCorruptPreference := strings.Repeat("A", 1<<20) + "!"
-	_, _, err := parseListenerPublicKey(hugeCorruptPreference)
+	_, _, _, err := parsePairingCode(hugeCorruptPreference)
 	if err == nil || err.Error() != duressAcousticAlertInvalidLength {
 		t.Fatalf(
 			"parse error = %v, want encoded-width rejection %q",
@@ -192,14 +208,17 @@ func TestDuressAcousticAlertConfigRejectsCorruptPreferences(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
 	)
 
+	validKey, _, _ := pairingCodeFixture()
 	for _, value := range []string{
 		"not/base64+url",
-		base64.RawURLEncoding.EncodeToString(make([]byte, 31)),
-		base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+		base64.RawURLEncoding.EncodeToString(make([]byte, 63)),
+		base64.RawURLEncoding.EncodeToString(make([]byte, 64)),
+		encodePairingCode(validKey, [32]byte{}),
+		base64.RawURLEncoding.EncodeToString(validKey[:]),
 	} {
-		shell.preferences.SetString(preferenceDuressAcousticAlertPublicKey, value)
+		shell.preferences.SetString(preferenceDuressAcousticAlertPairingCode, value)
 		if _, ok := shell.DuressAcousticAlertConfig(); ok {
-			t.Fatalf("corrupt stored public key %q returned an enabled config", value)
+			t.Fatalf("corrupt stored pairing code %q returned an enabled config", value)
 		}
 	}
 }
@@ -210,7 +229,7 @@ func TestHugeCorruptDuressAcousticPreferenceSilentlyOptsOutAndLocks(
 	shell, service, _, cleanup := newDuressExitShell(t, false)
 	defer cleanup()
 	shell.preferences.SetString(
-		preferenceDuressAcousticAlertPublicKey,
+		preferenceDuressAcousticAlertPairingCode,
 		strings.Repeat("A", 1<<20)+"!",
 	)
 
@@ -289,8 +308,9 @@ func TestDuressAcousticAlertRePairCreatesFreshDeviceID(t *testing.T) {
 	if !ok {
 		t.Fatal("second pairing is unavailable")
 	}
-	if after.ListenerPublicKey != before.ListenerPublicKey {
-		t.Fatal("re-pairing changed the submitted listener public key")
+	if after.ListenerPublicKey != before.ListenerPublicKey ||
+		after.PairingSecret != before.PairingSecret {
+		t.Fatal("re-pairing changed the submitted pairing values")
 	}
 	if after.DeviceID == before.DeviceID {
 		t.Fatal("re-pairing reused the previous device ID")
@@ -305,7 +325,7 @@ func TestDuressAcousticAlertRandomFailureDoesNotChangePairing(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture pairing is unavailable")
 	}
-	_, encoded := listenerPublicKeyFixture()
+	_, _, encoded := pairingCodeFixture()
 
 	err := shell.pairDuressAcousticAlert(encoded, errorReader{})
 	if err == nil || err.Error() != duressAcousticAlertRandomFailure {
@@ -333,7 +353,9 @@ func TestDuressAcousticAlertCardIsPrimaryOnly(t *testing.T) {
 		"Acoustic duress alert",
 		"short audible FSK sound",
 		"already installed, running, and listening",
-		"sender is anonymous",
+		"The code is a secret",
+		"quantum computer",
+		"a recorded alert can be replayed",
 		"Delivery is not guaranteed",
 	} {
 		if !strings.Contains(primaryCopy, phrase) {
@@ -363,7 +385,8 @@ func TestDuressAcousticAlertCardIsPrimaryOnly(t *testing.T) {
 		"Acoustic duress alert",
 		"audible FSK",
 		"receiver is paired",
-		"sender is anonymous",
+		"pairing code",
+		"can be replayed",
 		"Delivery is not guaranteed",
 	} {
 		if strings.Contains(duressCopy, phrase) {
@@ -402,17 +425,17 @@ func TestDuressAcousticAlertStatusRelayoutKeepsControlsBelowCopy(t *testing.T) {
 	card := shell.duressAcousticAlertCard()
 	card.Resize(fyne.NewSize(settingsColumnWidth, card.MinSize().Height))
 
-	var publicKey *widget.Entry
+	var pairingCode *widget.Entry
 	walkObjects(card, func(object fyne.CanvasObject) {
 		entry, ok := object.(*widget.Entry)
-		if ok && entry.PlaceHolder == "Listener public key (Base64URL)" {
-			publicKey = entry
+		if ok && entry.PlaceHolder == "Receiver pairing code (Base64URL)" {
+			pairingCode = entry
 		}
 	})
-	if publicKey == nil {
-		t.Fatal("acoustic alert card is missing its public-key entry")
+	if pairingCode == nil {
+		t.Fatal("acoustic alert card is missing its pairing-code entry")
 	}
-	publicKey.SetText(base64.RawURLEncoding.EncodeToString(make([]byte, 31)))
+	pairingCode.SetText(base64.RawURLEncoding.EncodeToString(make([]byte, 63)))
 	pair := findButton(card, "Pair receiver")
 	if pair == nil {
 		t.Fatal("acoustic alert card is missing its pair action")
@@ -437,5 +460,101 @@ func TestDuressAcousticAlertStatusRelayoutKeepsControlsBelowCopy(t *testing.T) {
 			pair.Position().Y,
 			statusBottom,
 		)
+	}
+}
+
+func findPairingCodeEntry(root fyne.CanvasObject) *widget.Entry {
+	var found *widget.Entry
+	walkObjects(root, func(object fyne.CanvasObject) {
+		entry, ok := object.(*widget.Entry)
+		if ok && entry.PlaceHolder == "Receiver pairing code (Base64URL)" {
+			found = entry
+		}
+	})
+	return found
+}
+
+// The pairing code carries the secret that protects recorded alerts, so the
+// card treats it like a password: masked, cleared once used, never shown
+// again, and wiped with the other screen secrets.
+func TestDuressAcousticAlertPairingCodeIsTreatedAsASecret(t *testing.T) {
+	shell, cleanup := newSecretsShell(t)
+	defer cleanup()
+	_, _, encoded := pairingCodeFixture()
+
+	card := shell.duressAcousticAlertCard()
+	entry := findPairingCodeEntry(card)
+	if entry == nil {
+		t.Fatal("the card has no pairing-code entry")
+	}
+	if !entry.Password {
+		t.Fatal("the pairing code is typed into a visible entry")
+	}
+	shell.overlayMu.Lock()
+	owned := false
+	for _, screenEntry := range shell.screenEntries {
+		owned = owned || screenEntry == entry
+	}
+	shell.overlayMu.Unlock()
+	if !owned {
+		t.Fatal("the pairing-code entry is not wiped with the screen secrets")
+	}
+
+	entry.SetText(encoded)
+	findButton(card, "Pair receiver").OnTapped()
+	if entry.Text != "" {
+		t.Fatal("the pairing code stayed in the entry after pairing")
+	}
+	if _, ok := shell.DuressAcousticAlertConfig(); !ok {
+		t.Fatal("pairing through the card did not take effect")
+	}
+	again := findPairingCodeEntry(shell.duressAcousticAlertCard())
+	if again == nil || again.Text != "" {
+		t.Fatal("a rebuilt card shows the stored pairing code")
+	}
+	if strings.Contains(renderedObjectText(shell.duressAcousticAlertCard()), encoded) {
+		t.Fatal("the card renders the stored pairing code")
+	}
+}
+
+// A PMA1 pairing held only a public key and cannot seal PMA2 records. It is
+// removed, alerts are off, and the card says why.
+func TestLegacyDuressAcousticAlertPairingAsksToPairAgain(t *testing.T) {
+	shell, cleanup := newSecretsShell(t)
+	defer cleanup()
+	publicKey, _, _ := pairingCodeFixture()
+	shell.preferences.SetBool(preferenceDuressAcousticAlertEnabled, true)
+	shell.preferences.SetString(
+		preferenceDuressAcousticAlertLegacyPublicKey,
+		base64.RawURLEncoding.EncodeToString(publicKey[:]),
+	)
+	shell.preferences.SetString(
+		preferenceDuressAcousticAlertDeviceID,
+		base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
+	)
+	if _, ok := shell.DuressAcousticAlertConfig(); ok {
+		t.Fatal("a PMA1 pairing produced an alert config")
+	}
+
+	card := shell.duressAcousticAlertCard()
+	if !strings.Contains(renderedObjectText(card), duressAcousticAlertRepairNeeded) {
+		t.Fatalf("the card does not explain the re-pairing:\n%s", renderedObjectText(card))
+	}
+	if shell.preferences.String(preferenceDuressAcousticAlertLegacyPublicKey) != "" {
+		t.Fatal("the PMA1 public key is still stored")
+	}
+	if shell.preferences.Bool(preferenceDuressAcousticAlertEnabled) {
+		t.Fatal("alerts stayed enabled without a usable pairing")
+	}
+}
+
+func TestDuressExitForwardsThePairingSecret(t *testing.T) {
+	shell, service, _, cleanup := newDuressExitShell(t, false)
+	defer cleanup()
+	_, secret, _ := pairingCodeFixture()
+	shell.manualLock()
+	if !bytes.Equal(service.duressAlertSecret, secret[:]) {
+		t.Fatalf("the exit path sealed with secret %x, want %x",
+			service.duressAlertSecret, secret[:])
 	}
 }

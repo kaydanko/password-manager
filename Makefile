@@ -27,6 +27,7 @@ FUZZTIME    ?= 10s
 # launch rather than by statement coverage.
 CORE_PKGS := ./internal/application/... ./internal/cryptography/... \
 	./internal/domain/... ./internal/generator/... \
+	./internal/passwordstrength/... \
 	./internal/platform/... ./internal/storage/...
 COVERAGE_FLOOR ?= 75
 
@@ -156,11 +157,11 @@ package-windows: ## Build the Windows .zip package
 	build/windows/package.sh
 
 .PHONY: package-android
-package-android: ## Build and verify the Android arm64 debug APK
+package-android: ## Build, sign with the release key and verify the Android arm64 APK
 	build/android/package.sh
 
 .PHONY: package-android-fast
-package-android-fast: ## Build the Android arm64 debug APK without tests
+package-android-fast: ## Build and sign the Android arm64 APK without tests
 	build/android/package.sh --skip-tests
 
 .PHONY: icon

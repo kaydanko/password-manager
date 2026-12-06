@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 #
-# Builds and verifies the arm64 Android debug APK.
+# Builds, signs and verifies the arm64 Android APK.
 #
-# Output: dist/PasswordManager-<version>-android-arm64-debug.apk
+# Output: dist/PasswordManager-<version>-android-arm64.apk
 #
 # Usage: build/android/package.sh [--skip-tests]
+#
+# Signing needs the release key (docs/adr/0019-android-release-key-rotation.md):
+# a PKCS#12 keystore at $PASSWORD_MANAGER_ANDROID_KEYSTORE, by default
+# ~/.config/syntrope/keys/password-manager-android.p12, never inside this
+# repository. Its password is read from the macOS Keychain item named by
+# ANDROID_KEYCHAIN_SERVICE below; without that item apksigner asks for it on
+# the terminal.
 
 set -euo pipefail
 
@@ -19,11 +26,25 @@ readonly ANDROID_ELF_PAGE_SIZE=16384
 # platform only has to be at least API 30.
 readonly ANDROID_JAVA_PLATFORM="android-35"
 readonly BRIDGE_CLASS_DESCRIPTOR="Lcom/syntrope/passwordmanager/biometric/Bridge;"
-# Fyne signs every APK with gomobile's fixed, public debug key. Android only
-# installs an update over an existing copy when the certificate matches, so
-# re-signing after adding classes2.dex must reuse exactly that certificate.
-# This is the SHA-256 of the certificate in the 0.1.0 APK.
-readonly ANDROID_DEBUG_CERT_SHA256="7406e14b77b33749bdd9a52204f99c25ba1e88563a75ebf9c9f4c853e6973846"
+# Fyne signs every APK with gomobile's fixed debug key, whose private half is
+# printed in Fyne's source, so anyone can sign with it. 0.1.0 and 0.2.0 were
+# shipped with it. This is the SHA-256 of that legacy certificate.
+readonly ANDROID_LEGACY_CERT_SHA256="7406e14b77b33749bdd9a52204f99c25ba1e88563a75ebf9c9f4c853e6973846"
+# The APK is now signed with our own release key. Its certificate:
+readonly ANDROID_RELEASE_CERT_SHA256="091bba0cdffbe3359f35a73abcb7bb0c64d24928f7cc43bc9cb74ad8bdb965cc"
+readonly ANDROID_RELEASE_KEY_ALIAS="password-manager"
+readonly ANDROID_KEYCHAIN_SERVICE="syntrope.password-manager.android-signing"
+# APK Signature Scheme v3 proof of rotation from the legacy certificate to the
+# release one (apksigner rotate). It holds two certificates and one signature,
+# no private key. The legacy signer keeps only the installed-data capability,
+# so 0.1.0 and 0.2.0 update in place with their vault; without rollback, an APK
+# signed by the legacy key alone is refused over a rotated install.
+readonly ANDROID_SIGNING_LINEAGE_SHA256="f6edcc639b2f267c27981ed84e7913c67e9998019cf71834345471af96ff61cc"
+# Rotation is a v3 feature (Android 9, API 28). apksigner's default would put
+# the release key only in a v3.1 block for Android 13+, leaving Android 9-12
+# on the legacy key. Android 5-8.1 verify only v1/v2, which apksigner signs
+# with the oldest signer in the lineage, the legacy key.
+readonly ANDROID_ROTATION_MIN_SDK=28
 # The app promises it never goes online: the only permission it may hold is
 # the one BiometricPrompt needs.
 readonly ALLOWED_ANDROID_PERMISSIONS="android.permission.USE_BIOMETRIC"
@@ -86,7 +107,48 @@ done
 export ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME JAVA_HOME
 export PATH="$JAVA_HOME/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
 
-artifact="$distribution_directory/PasswordManager-$version-android-arm64-debug.apk"
+artifact="$distribution_directory/PasswordManager-$version-android-arm64.apk"
+
+signing_lineage="$repository_root/build/android/signing-lineage.bin"
+if [ ! -f "$signing_lineage" ]; then
+	printf 'signing lineage is missing: %s\n' "$signing_lineage" >&2
+	exit 1
+fi
+lineage_digest="$(shasum -a 256 "$signing_lineage" | awk '{ print $1 }')"
+if [ "$lineage_digest" != "$ANDROID_SIGNING_LINEAGE_SHA256" ]; then
+	printf 'signing lineage digest %s does not match the pinned %s.\n' \
+		"$lineage_digest" "$ANDROID_SIGNING_LINEAGE_SHA256" >&2
+	exit 1
+fi
+release_keystore="${PASSWORD_MANAGER_ANDROID_KEYSTORE:-${HOME:?}/.config/syntrope/keys/password-manager-android.p12}"
+if [ ! -f "$release_keystore" ]; then
+	printf 'release keystore not found: %s\n' "$release_keystore" >&2
+	printf 'Set PASSWORD_MANAGER_ANDROID_KEYSTORE; see docs/HOW_TO.md.\n' >&2
+	exit 1
+fi
+release_keystore="$(cd "$(dirname "$release_keystore")" && pwd -P)/$(basename "$release_keystore")"
+case "$release_keystore" in
+"$(cd "$repository_root" && pwd -P)"/*)
+	printf 'release keystore must live outside the repository: %s\n' \
+		"$release_keystore" >&2
+	exit 1
+	;;
+esac
+if [ "$(uname -s)" = "Darwin" ]; then
+	keystore_mode="$(stat -f %Lp "$release_keystore")"
+else
+	keystore_mode="$(stat -c %a "$release_keystore")"
+fi
+if (((8#$keystore_mode & 8#077) != 0)); then
+	printf 'release keystore is readable by others (mode %s); chmod 600 it.\n' \
+		"$keystore_mode" >&2
+	exit 1
+fi
+keystore_password_source="terminal"
+if command -v security >/dev/null 2>&1 &&
+	security find-generic-password -s "$ANDROID_KEYCHAIN_SERVICE" >/dev/null 2>&1; then
+	keystore_password_source="keychain"
+fi
 
 manifest_version="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$manifest" | head -1)"
 if [ "$manifest_version" != "$version" ]; then
@@ -117,6 +179,7 @@ fi
 for required_manifest_text in \
 	'package="com.syntrope.passwordmanager"' \
 	'android:allowBackup="false"' \
+	'android:debuggable="false"' \
 	'android:fullBackupContent="false"' \
 	'android:icon="@mipmap/ic_launcher"' \
 	'android:roundIcon="@mipmap/ic_launcher_round"' \
@@ -129,6 +192,10 @@ for required_manifest_text in \
 		exit 1
 	fi
 done
+if grep -Eq 'android:debuggable="(true|1)"' "$manifest"; then
+	printf 'AndroidManifest.xml must not be debuggable.\n' >&2
+	exit 1
+fi
 for forbidden in \
 	android.permission.INTERNET \
 	android.permission.READ_EXTERNAL_STORAGE \
@@ -208,6 +275,40 @@ if ! command -v strings >/dev/null 2>&1; then
 fi
 
 step() { printf '\n==> %s\n' "$1"; }
+
+# Checks an `apksigner lineage --print-certs` report: exactly the legacy and
+# then the release certificate, and the legacy signer may only hand over the
+# installed data. Above all it must not have rollback, which would let an APK
+# signed by the public legacy key alone replace a rotated install again.
+readonly LEGACY_SIGNER_CAPABILITIES="Has installed data capability: true
+Has shared UID capability    : false
+Has permission capability    : false
+Has rollback capability      : false
+Has auth capability          : false"
+verify_lineage_report() {
+	local report="$1" origin="$2" legacy_capabilities
+	if [ "$(grep -c '^Signer #[0-9]* in lineage certificate SHA-256 digest: ' <<<"$report")" != "2" ] ||
+		! grep -Fxq "Signer #1 in lineage certificate SHA-256 digest: $ANDROID_LEGACY_CERT_SHA256" <<<"$report" ||
+		! grep -Fxq "Signer #2 in lineage certificate SHA-256 digest: $ANDROID_RELEASE_CERT_SHA256" <<<"$report"; then
+		printf '%s: the lineage must be exactly legacy -> release:\n%s\n' \
+			"$origin" "$report" >&2
+		exit 1
+	fi
+	legacy_capabilities="$(awk '/^Signer #1 /{ s = 1; next } /^Signer #2 /{ s = 0 } s && /^Has /' <<<"$report")"
+	if [ "$legacy_capabilities" != "$LEGACY_SIGNER_CAPABILITIES" ]; then
+		printf '%s: the legacy signer must keep only installed data, got:\n%s\n' \
+			"$origin" "$legacy_capabilities" >&2
+		exit 1
+	fi
+}
+
+step "Verifying the signing lineage"
+verify_lineage_report \
+	"$("$apksigner" lineage --in "$signing_lineage" --print-certs)" \
+	"build/android/signing-lineage.bin"
+printf 'Lineage %s -> %s; keystore %s, password from the %s.\n' \
+	"${ANDROID_LEGACY_CERT_SHA256:0:12}" "${ANDROID_RELEASE_CERT_SHA256:0:12}" \
+	"$release_keystore" "$keystore_password_source"
 
 step "Selecting the module Go toolchain"
 resolved_go_version="$(
@@ -299,8 +400,8 @@ root_metadata_digest="$(shasum -a 256 "$repository_root/FyneApp.toml")"
 manifest_digest="$(shasum -a 256 "$manifest")"
 main_metadata_digest="$(shasum -a 256 "$main_metadata")"
 source_stage="$(mktemp -d "${TMPDIR:-/tmp}/password-manager-android-source.XXXXXX")"
-staged_artifact="$(mktemp "$distribution_directory/.PasswordManager-$version-android-arm64-debug.apk.XXXXXX")"
-aligned_artifact="$(mktemp "$distribution_directory/.PasswordManager-$version-android-arm64-debug-aligned.apk.XXXXXX")"
+staged_artifact="$(mktemp "$distribution_directory/.PasswordManager-$version-android-arm64.apk.XXXXXX")"
+aligned_artifact="$(mktemp "$distribution_directory/.PasswordManager-$version-android-arm64-aligned.apk.XXXXXX")"
 
 cp -p "$repository_root/go.mod" "$repository_root/go.sum" "$source_stage/"
 cp -Rp \
@@ -312,7 +413,7 @@ cp -Rp \
 staged_main="$source_stage/cmd/password-manager"
 packaged_apk="$staged_main/Password_manager.apk"
 
-step "Packaging Android arm64 debug APK"
+step "Packaging the Android arm64 APK"
 (
 	cd "$staged_main"
 	# Android devices using 16 KiB memory pages require both ZIP alignment and
@@ -400,10 +501,12 @@ openssl pkcs7 -inform DER -in "$signing_stage/fyne-signature.p7b" \
 	-print_certs -out "$signing_stage/certificate.pem"
 openssl x509 -in "$signing_stage/certificate.pem" -outform DER \
 	-out "$signing_stage/certificate.der"
+# The legacy key still signs v1 and v2, the only schemes Android 5-8.1 read,
+# and heads the lineage, so it has to be exactly the pinned one.
 certificate_digest="$(shasum -a 256 "$signing_stage/certificate.der" | awk '{ print $1 }')"
-if [ "$certificate_digest" != "$ANDROID_DEBUG_CERT_SHA256" ]; then
-	printf 'Fyne signed with certificate %s, expected %s; an update would not install over 0.1.0.\n' \
-		"$certificate_digest" "$ANDROID_DEBUG_CERT_SHA256" >&2
+if [ "$certificate_digest" != "$ANDROID_LEGACY_CERT_SHA256" ]; then
+	printf 'Fyne signed with certificate %s, expected the legacy %s that heads the lineage.\n' \
+		"$certificate_digest" "$ANDROID_LEGACY_CERT_SHA256" >&2
 	exit 1
 fi
 awk '/-----BEGIN RSA PRIVATE KEY-----/,/-----END RSA PRIVATE KEY-----/' \
@@ -500,18 +603,37 @@ printf 'Verified local build paths are absent from %d packaged files.\n' \
 rm -r "$elf_verify_directory"
 elf_verify_directory=""
 
-step "Signing with the gomobile debug certificate"
+step "Signing with the release key and the rotation lineage"
 # Signing after zipalign keeps the v2/v3 signature valid; --alignment-preserved
-# keeps the 16 KiB native-library alignment verified above.
-"$apksigner" sign \
-	--key "$signing_stage/key.pk8" \
-	--cert "$signing_stage/certificate.pem" \
-	--alignment-preserved \
-	--v1-signing-enabled true \
-	--v2-signing-enabled true \
-	--v3-signing-enabled true \
-	--v4-signing-enabled false \
-	"$staged_artifact"
+# keeps the 16 KiB native-library alignment verified above. The first signer is
+# the oldest in the lineage: apksigner uses it for v1 and v2. The release key
+# signs v3 from API 28, carrying the lineage as its proof of rotation.
+sign_apk() {
+	"$apksigner" sign \
+		--lineage "$signing_lineage" \
+		--rotation-min-sdk-version "$ANDROID_ROTATION_MIN_SDK" \
+		--debuggable-apk-permitted false \
+		--alignment-preserved \
+		--v1-signing-enabled true \
+		--v2-signing-enabled true \
+		--v3-signing-enabled true \
+		--v4-signing-enabled false \
+		--key "$signing_stage/key.pk8" \
+		--cert "$signing_stage/certificate.pem" \
+		--next-signer \
+		--ks "$release_keystore" \
+		--ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS" \
+		"$@" \
+		"$staged_artifact"
+}
+if [ "$keystore_password_source" = "keychain" ]; then
+	# The password goes from the Keychain to apksigner over a pipe: never into
+	# argv, the environment or a file.
+	security find-generic-password -s "$ANDROID_KEYCHAIN_SERVICE" -w |
+		sign_apk --ks-pass stdin
+else
+	sign_apk
+fi
 rm -r "$signing_stage"
 signing_stage=""
 "$zipalign" -c -P 16 4 "$staged_artifact"
@@ -519,11 +641,36 @@ signing_stage=""
 step "Verifying signature"
 signature_report="$("$apksigner" verify --verbose --print-certs "$staged_artifact")"
 printf '%s\n' "$signature_report"
-if ! grep -Fxq 'Number of signers: 1' <<<"$signature_report" ||
-	! grep -Fq "certificate SHA-256 digest: $ANDROID_DEBUG_CERT_SHA256" <<<"$signature_report"; then
-	printf 'APK is not signed by exactly the pinned gomobile debug certificate.\n' >&2
+for required_signature_text in \
+	'Verified using v1 scheme (JAR signing): true' \
+	'Verified using v2 scheme (APK Signature Scheme v2): true' \
+	'Verified using v3 scheme (APK Signature Scheme v3): true' \
+	'Number of signers: 1' \
+	"V3.0 Signer: certificate SHA-256 digest: $ANDROID_RELEASE_CERT_SHA256"; do
+	if ! grep -Fxq "$required_signature_text" <<<"$signature_report"; then
+		printf 'APK signature report lacks: %s\n' "$required_signature_text" >&2
+		exit 1
+	fi
+done
+# A v3.1 block would mean the release key applies only from Android 13.
+if grep -Fq 'V3.1 Signer' <<<"$signature_report"; then
+	printf 'APK targets its rotated key at a later Android than API %s.\n' \
+		"$ANDROID_ROTATION_MIN_SDK" >&2
 	exit 1
 fi
+legacy_signature_report="$(
+	"$apksigner" verify --print-certs --max-sdk-version "$((ANDROID_ROTATION_MIN_SDK - 1))" \
+		"$staged_artifact"
+)"
+if ! grep -Fxq "V2 Signer: certificate SHA-256 digest: $ANDROID_LEGACY_CERT_SHA256" \
+	<<<"$legacy_signature_report"; then
+	printf 'Android 5-8.1 would not see the legacy signer they already trust:\n%s\n' \
+		"$legacy_signature_report" >&2
+	exit 1
+fi
+verify_lineage_report \
+	"$("$apksigner" lineage --in "$staged_artifact" --print-certs)" \
+	"signed APK"
 
 step "Verifying the biometric bridge is packaged"
 if ! unzip -Z1 "$staged_artifact" | grep -qx 'classes2.dex'; then
@@ -564,6 +711,12 @@ for required_packaged_text in \
 done
 if ! grep -Eq 'android:allowBackup.*(false|0x0)' <<<"$manifest_report"; then
 	printf 'packaged manifest does not disable allowBackup.\n' >&2
+	exit 1
+fi
+if ! grep -Eq 'android:debuggable.*(false|\)0x0$)' <<<"$manifest_report" ||
+	grep -Eq 'android:debuggable.*(true|0xffffffff)' <<<"$manifest_report" ||
+	grep -Fq 'application-debuggable' <<<"${badging_report:-}"; then
+	printf 'packaged APK must not be debuggable.\n' >&2
 	exit 1
 fi
 if ! grep -Eq 'android:fullBackupContent.*(false|0x0)' <<<"$manifest_report"; then

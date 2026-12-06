@@ -107,6 +107,8 @@ func (application *Application) showSettings() {
 	confirm := widget.NewPasswordEntry()
 	confirm.SetPlaceHolder("Repeat new master password")
 	passwordStatus := inlineErrorLabel("")
+	strength := newStrengthHint(dialogStrengthHintWidth)
+	strength.watch(newMaster)
 	change := widget.NewButtonWithIcon(
 		"Change master password",
 		theme.ConfirmIcon(),
@@ -144,6 +146,7 @@ func (application *Application) showSettings() {
 				}
 				newMaster.SetText("")
 				confirm.SetText("")
+				strength.reset()
 				passwordStatus.SetText("Master password changed.")
 				application.showOperationResult(
 					err,
@@ -175,6 +178,7 @@ func (application *Application) showSettings() {
 			"The unlocked vault is re-encrypted with a newly derived key before the app adopts it.",
 		),
 		wheel.shield(newMaster),
+		strength.label,
 		wheel.shield(confirm),
 		passwordStatus,
 		change,
@@ -191,6 +195,7 @@ func (application *Application) showSettings() {
 			applicationVersion(application.app),
 		),
 	)
+	strength.bind(content)
 	scroll := container.NewVScroll(content)
 	// Desktop sheets keep a comfortable reading column. On mobile the dialog
 	// already expands to the canvas through modalSize; imposing the desktop

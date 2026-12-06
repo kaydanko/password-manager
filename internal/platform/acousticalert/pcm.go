@@ -26,7 +26,7 @@ const (
 
 var ErrPCMSize = errors.New("invalid acoustic alert PCM size")
 
-// GeneratePCM validates exactly two fixed-length PMA1 records before making
+// GeneratePCM validates exactly two fixed-length PMA2 records before making
 // any frame or PCM allocation. The output is 48 kHz mono signed-int16LE: a
 // flag preamble, COMPROMISE frame, a 20 ms silent guard, then the SOS frame.
 func GeneratePCM(records ...[]byte) ([]byte, error) {

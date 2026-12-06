@@ -65,8 +65,17 @@ func (application *Application) securityContent() fyne.CanvasObject {
 	subheading := subtleText(
 		palette, "Your vault health and protection settings",
 	)
+	healthCards := []fyne.CanvasObject{
+		application.scoreCard(),
+		application.passwordHealthCard(),
+	}
 	settingsCards := []fyne.CanvasObject{application.unlockCard()}
 	if !application.controller.IsDuressSession() {
+		// Biometric enrollment belongs to the vault file, not to the session:
+		// inside the decoy vault this card would show, and switch, the
+		// primary vault's biometric unlock. Like the duress cards, it is left
+		// out there instead.
+		healthCards = append(healthCards, application.biometricCard())
 		settingsCards = append(
 			settingsCards,
 			application.duressCard(),
@@ -100,9 +109,7 @@ func (application *Application) securityContent() fyne.CanvasObject {
 		},
 		container.New(
 			layout.NewCustomPaddedVBoxLayout(18),
-			application.scoreCard(),
-			application.passwordHealthCard(),
-			application.biometricCard(),
+			healthCards...,
 		),
 		container.New(
 			layout.NewCustomPaddedVBoxLayout(18),

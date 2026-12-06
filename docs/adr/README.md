@@ -38,9 +38,11 @@ be evaluated against the original forces rather than guessed at.
 | [0013](0013-biometric-unlock.md) | Touch ID unlock stores the vault key, not the master password | Accepted |
 | [0014](0014-exclude-window-from-screen-capture.md) | Exclude the window from screen capture | Accepted |
 | [0015](0015-duress-decoy-vault.md) | Use a separately encrypted vault for duress unlock | Accepted |
-| [0016](0016-acoustic-duress-alert.md) | Encrypt acoustic duress alerts to a paired listener | Accepted |
+| [0016](0016-acoustic-duress-alert.md) | Encrypt acoustic duress alerts to a paired listener | Accepted; encryption superseded by ADR-0020 |
 | [0017](0017-android-phone-shell-and-lifecycle.md) | Use an explicit Android phone shell and lifecycle policy | Accepted |
 | [0018](0018-android-biometric-bridge.md) | Android biometric unlock through a Java bridge in classes2.dex | Accepted |
+| [0019](0019-android-release-key-rotation.md) | Sign the Android APK with a release key rotated from the gomobile key | Accepted |
+| [0020](0020-pma2-hpke-psk-duress-alert.md) | Seal duress alerts with HPKE in PSK mode (PMA2) | Accepted |
 
 ## Template
 

@@ -3,7 +3,8 @@
 [Security policy](../SECURITY.md) |
 [Threat model](THREAT_MODEL.md) |
 [PMV1 format](VAULT_FORMAT.md) |
-[Acoustic alert protocol](ACOUSTIC_ALERT_PROTOCOL.md)
+[Acoustic alert protocol](ACOUSTIC_ALERT_PROTOCOL.md) |
+[Quantum and AI guessing](#quantum-computers-and-ai-assisted-guessing)
 
 This page is the operational and numeric security reference for Password manager
 v0.1. The [threat model](THREAT_MODEL.md) explains what the properties do and
@@ -30,8 +31,11 @@ do not defend.
   `vault.pmv.backup`.
 - Exact-ciphertext SHA-256 revisions are concurrency tokens, not password
   verifiers.
-- Acoustic PMA1 records contain no vault name, key, password, or credential
-  data and are independently anonymous-box encrypted to a paired listener.
+- Acoustic PMA2 records contain no vault name, key, password, or credential
+  data and are each sealed with HPKE in PSK mode to a paired listener's key
+  and pairing secret.
+- New master and duress passwords must be at least 12 characters and must not
+  be among the guesses that dictionary and pattern tools try first.
 
 ## Argon2id profile and accepted limits
 
@@ -49,8 +53,11 @@ XChaCha20-Poly1305. Memory multiplied by iterations may not exceed 786,432
 KiB-iterations. These ceilings bound attacker-controlled work; they are not an
 automatic recommendation to use the maximum.
 
-The creation and password-change forms require at least 12 characters. That UI
-policy does not estimate entropy and is not encoded into PMV1.
+The creation, reset, password-change, and duress-setup forms require at least
+12 characters and refuse a password that the zxcvbn estimator rates 0 or 1;
+see [the guessing policy](#master-password-guessing-policy). The policy lives
+in the interface and is not encoded into PMV1, so existing vaults keep opening
+with their current password.
 
 ## Clipboard and auto-lock
 
@@ -74,20 +81,54 @@ the clipboard before a returning Activity can show authentication again.
 
 ## Android build and platform boundary
 
-The supported Android artifact is an arm64, debug-signed APK with
-`android:debuggable="true"`. Its custom manifest declares exactly one
+The supported Android artifact is an arm64 APK signed with the project's
+release key and built with `android:debuggable="false"`. Its custom manifest
+declares exactly one
 permission, `USE_BIOMETRIC`, and none for INTERNET, external storage,
 RECORD_AUDIO, or camera access; the packaging script refuses an APK that holds
-any other permission. It sets
+any other permission, and refuses a debuggable one. It sets
 both `allowBackup` and `fullBackupContent` to false. The pinned packager cannot
-compile the newer `dataExtractionRules` resource, so this is a verified debug
-policy, not a complete Play-release backup policy.
+compile the newer `dataExtractionRules` resource, so this is a verified
+policy for this APK, not a complete Play-release backup policy.
 
 Fyne maps `Storage().RootURI()` to Android `getFilesDir()/fyne`. Vault
 ciphertext, the encrypted backup, and non-secret preferences therefore stay in
-the application sandbox without external-storage permission. Debuggable
-packages remain inspectable by a development host through `adb shell run-as`;
-do not use the debug APK as a production distribution.
+the application sandbox without external-storage permission. Because the APK
+is not debuggable, `adb shell run-as` cannot reach that sandbox and a debugger
+cannot attach to the app.
+
+### Android signing key
+
+Android 0.1.0 and 0.2.0 were signed with gomobile's debug key, which Fyne uses
+by default and whose private key is printed in Fyne's source (certificate
+SHA-256 `7406e14b…6973846`). Anyone can sign with it, and Android installs an
+APK over the app when the certificate is accepted. Such an impostor would run
+as the app: it could read the vault file, ask the Keystore to unseal the
+biometric key, and show a fake unlock screen.
+
+Later builds are signed with a release key that only the maintainer holds
+(RSA-4096, certificate SHA-256 `091bba0c…bdb965cc`), with an APK Signature
+Scheme v3 proof of rotation from the gomobile certificate
+([ADR-0019](adr/0019-android-release-key-rotation.md)):
+
+- 0.1.0 and 0.2.0 update in place and keep the vault and biometric unlock.
+- On Android 9 (API 28) and later, once a rotated build is installed, Android
+  refuses an APK signed by the gomobile key alone. The gomobile signer in the
+  lineage has no rollback capability.
+- Android 5.0 to 8.1 cannot verify rotation. They check the v1 and v2
+  signatures, which still come from the gomobile key, so on those versions a
+  gomobile-signed APK can still replace the app. Install only from the store
+  page and compare the published SHA-256.
+- On Android 9 to 11, a platform bug may let another app's lineage change the
+  capabilities of a signer it shares with this app, and every app signed with
+  gomobile's default key shares the gomobile signer. This case has not been
+  tested.
+- A phone that has not installed a rotated build yet is still exposed.
+
+`build/android/package.sh` pins both certificates and the committed lineage
+(`build/android/signing-lineage.bin`) and checks the signed APK with
+`apksigner`. The keystore lives outside the repository, mode 600, and its
+password comes from the macOS Keychain over a pipe.
 
 ### Android biometric unlock
 
@@ -127,22 +168,17 @@ The Go code reaches Android through a small Java class compiled into
 the master password, never logs, and zeroes its copies of the vault key after
 use.
 
-Because the APK is debuggable, a host with an authorised `adb` connection can
-read the sealed blob with `run-as`. That blob is useless without the Keystore
-key, which cannot be exported and does not work without the biometric check;
-the same host could, however, attach a debugger to the running app after the
-vault is unlocked, with or without biometrics.
+The 0.1.0 and 0.2.0 APKs were debuggable: a host with an authorised `adb`
+connection could read the sealed blob with `run-as` (useless without the
+Keystore key) and attach a debugger to the running app after the vault was
+unlocked. Later APKs are not debuggable, which closes both.
 
 Screen-capture exclusion is unavailable. The application uses
 `screenguard.Unsupported` and has no `FLAG_SECURE` integration. It must remain
 labelled unavailable until a platform adapter enforces it.
 
-No Android App Bundle or release signature is produced. Play distribution
-requires `bundletool`, user-owned release signing material and keystore
-handling, a release manifest/backup review, `FLAG_SECURE`, and
-physical-device audio QA. A release key would also change the signing
-certificate, so installing a release build over this debug build would need
-an uninstall first, which deletes the vault.
+No Android App Bundle is produced. Play distribution requires `bundletool`, a
+release manifest/backup review, `FLAG_SECURE`, and physical-device audio QA.
 
 ## Files and backups
 
@@ -186,13 +222,19 @@ process actors excluded by the threat model.
 ## Acoustic duress alert
 
 Pairing is available only from the primary vault. Fyne preferences retain
-exactly three non-secret values: the enabled flag, a Base64URL 32-byte listener
-public key, and a Base64URL random 16-byte device ID. Re-pairing creates a new
-device ID. The password manager stores no listener private key, symmetric
-alert secret, vault key, master password, or alert plaintext.
+three values: the enabled flag, the pairing code (Base64URL of the listener's
+32-byte X25519 public key and a 32-byte pairing secret), and a Base64URL
+random 16-byte device ID. The pairing code is a secret, and Fyne preferences
+are an unencrypted file in the user's profile: whoever reads it can create
+alerts the listener accepts. Re-pairing replaces the code and creates a new
+device ID. The password manager stores no listener private key, vault key,
+master password, or alert plaintext. A PMA1 pairing, which held only a public
+key, is removed and must be redone.
 
-PMA1 version 1 fixes a 42-byte plaintext, a 90-byte NaCl anonymous box, and a
-97-byte wire record. Each explicit duress-vault lock or close while the duress
+PMA2 version 2 ([ADR-0020](adr/0020-pma2-hpke-psk-duress-alert.md)) fixes a
+42-byte plaintext, a 90-byte HPKE PSK-mode sealed value (RFC 9180,
+DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / ChaCha20-Poly1305), and a 97-byte
+wire record. Each explicit duress-vault lock or close while the duress
 vault is still unlocked prepares two independently randomized records in the
 order `COMPROMISE`, `SOS`. They share a UTC Unix timestamp, random 16-byte
 event ID, and the paired 16-byte device ID. Primary sessions, locked services,
@@ -208,11 +250,13 @@ preamble flags, and a 20 ms silent guard between the two frames. CRC is only a
 channel-error check. Exact byte, bit, and receiver-validation requirements are
 in [ACOUSTIC_ALERT_PROTOCOL.md](ACOUSTIC_ALERT_PROTOCOL.md).
 
-NaCl anonymous boxes give the receiver confidentiality and ciphertext
-integrity but do not authenticate the sending device. Anyone with the public
-key can forge an alert, and captured records can be replayed. A receiver must
-apply a timestamp acceptance window and deduplicate `(device ID, event ID,
-kind)`.
+Opening a record needs both the listener's private key and the pairing
+secret, so a recording stays confidential if only the public-key part is later
+broken (see [quantum computers](#quantum-computers-and-ai-assisted-guessing)).
+A successful open shows the sender held the pairing secret, not which paired
+device sent it. Anyone with the pairing code can forge an alert, and captured
+records can be replayed. A receiver must apply a timestamp acceptance window
+and deduplicate `(device ID, event ID, kind)`.
 
 Playback begins only after vault/UI/clipboard cleanup and is synchronous with
 a three-second deadline, but remains audible and best effort. Mute, headphones
@@ -228,6 +272,79 @@ best effort, and force-stop/process kill may deliver no callback. Oto's Android
 Oboe backend is present in the build, but no real-device
 speaker-to-microphone FSK qualification has been completed.
 
+## Quantum computers and AI-assisted guessing
+
+### The vault
+
+The vault uses only symmetric cryptography: Argon2id turns the master password
+into a 256-bit key, and XChaCha20-Poly1305 encrypts the vault with it. Shor's
+algorithm, which breaks RSA and elliptic-curve keys, does not apply to either.
+Grover's algorithm searches a key space in about the square root of the
+classical number of steps, so a 256-bit key keeps about 128-bit security
+against it. PMV1 did not change for this reason.
+
+For the master password the square root applies at best to the number of
+guesses, and each guess is still a full Argon2id run with 64 MiB of memory,
+which the quantum computer would have to perform itself. A stolen vault file
+is threatened the classical way: many machines running Argon2id over a list
+of likely passwords, most likely first.
+
+### Master-password guessing policy
+
+Some guessing tools order that list with models trained on leaked
+passwords. A model does not make Argon2id faster; it puts the passwords
+people actually choose near the front of the list. The only defence is a
+password that no such list puts near the front, and the forms now check for
+the common cases.
+
+The creation, reset, password-change, and duress-setup forms assess the new
+password with zxcvbn (`github.com/ccojocar/zxcvbn-go` v1.0.4), a Go port of
+Dropbox's estimator. It looks for common passwords, English words, names and
+surnames, QWERTY, Dvorak and keypad runs, l33t spellings, dates, repeats, and
+sequences, and estimates how many guesses the password would take:
+
+| zxcvbn score | Estimated guesses | Outcome |
+| --- | --- | --- |
+| 0 or 1 | fewer than about 2×10⁸ | Refused, with an explanation under the field |
+| 2 or 3 | up to about 2×10¹² | Accepted with a warning |
+| 4 | more | Accepted |
+
+The 12-character minimum still applies first. Only the first 32 characters are
+assessed, because the estimator's work grows quickly with length and it runs
+on every keystroke. The duress password meets the same floor, so every new
+password that opens a vault meets one rule.
+
+The estimate is a floor, not a guarantee. The dictionaries are English and
+the keyboard graphs are Latin layouts: Ukrainian words and the Ukrainian
+keyboard are not recognised, so `йцукенгшщзхї`, one row of that keyboard,
+scores 4. Facts about the person (a birthday, a pet, a street) are invisible
+to it too. Four or more unrelated random words, or a long generated password,
+remain the advice. The estimator adds about 7 MiB of memory and about 25 ms
+on a laptop at launch, when it loads its word lists.
+
+### The acoustic alert
+
+The alert is the only public-key cryptography in the app. PMA1 records were
+sealed to the listener's X25519 key alone, so anyone who recorded the sound
+could read it once X25519 is broken ("harvest now, decrypt later"). PMA2 seals
+each record with HPKE in PSK mode, which mixes a 256-bit pairing secret into
+the key schedule. RFC 9180 §9.1 states that secrecy then holds unless the
+listener's private key and the pairing secret are both compromised; §9.1.3
+notes that this protection against a quantum adversary is plausible but not
+proven. The record size did not change. ML-KEM was not used: even an
+ML-KEM-512 ciphertext is 768 bytes, about eight times the whole record, and
+two such records would not play within the three-second bound
+([ADR-0020](adr/0020-pma2-hpke-psk-duress-alert.md)).
+
+### Not covered
+
+- The Android APK is signed with RSA-4096, and a large quantum computer could
+  forge RSA signatures. This project does not use a post-quantum signature.
+  Published SHA-256 checksums rely on a hash function, which Grover weakens
+  only to about 128-bit security.
+- Malware on the device, a hostile operating system, and shoulder surfing are
+  outside the threat model with or without quantum computers.
+
 ## Toolchain and dependency hygiene
 
 The module requires Go 1.26.5 or newer, allowing automatic toolchain selection
@@ -240,6 +357,14 @@ decoder advisories. CI pins `govulncheck` v1.6.0 and staticcheck 2026.1
 (`honnef.co/go/tools` v0.7.0). No reachable symbol advisory is acceptable at
 release; a standard-library finding must be fixed by the Go toolchain, not
 hidden with a module change.
+
+Two direct dependencies were added for ADR-0020 and the guessing policy:
+`github.com/cloudflare/circl` v1.6.1 (BSD-3-Clause), whose `hpke` package
+seals alert records, and `github.com/ccojocar/zxcvbn-go` v1.0.4 (MIT). circl
+v1.6.1 does not validate PSK inputs in `mode_psk` (its `verifyPSKInputs`
+switch uses bitwise ORs of the mode constants), so
+`internal/cryptography/hpke_psk.go` checks the PSK and `psk_id` itself and is
+tested against the RFC 9180 A.2.2 vector.
 
 The local verification record on 2026-07-26 used Go 1.26.3 and
 `govulncheck` v1.6.0:

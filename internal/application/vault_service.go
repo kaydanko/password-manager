@@ -116,7 +116,7 @@ type Service interface {
 	State() domain.VaultState
 	IsDuressSession() bool
 	PrepareDuressAlert(
-		recipientPublicKey, deviceID []byte,
+		recipientPublicKey, pairingSecret, deviceID []byte,
 	) (DuressAlertRecords, error)
 	Save() error
 	RestoreSnapshot(snapshot domain.Vault) error

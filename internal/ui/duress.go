@@ -9,6 +9,7 @@ import (
 	"passwordmanager/internal/application"
 	"passwordmanager/internal/domain"
 	"passwordmanager/internal/generator"
+	"passwordmanager/internal/passwordstrength"
 )
 
 var (
@@ -21,6 +22,11 @@ var (
 	// master password.
 	ErrDuressPasswordTooShort = errors.New(
 		"duress password must be at least 12 characters",
+	)
+	// ErrDuressPasswordTooGuessable keeps the same guessability floor as the
+	// master password, so every password that opens a vault meets one rule.
+	ErrDuressPasswordTooGuessable = errors.New(
+		"duress password is too easy to guess",
 	)
 )
 
@@ -57,6 +63,9 @@ func (controller *Controller) ConfigureDuressPassword(
 	}
 	if utf8.RuneCountInString(masterPassword) < MinMasterPasswordRunes {
 		return ErrDuressPasswordTooShort
+	}
+	if passwordstrength.Assess(masterPassword).Verdict == passwordstrength.Refused {
+		return ErrDuressPasswordTooGuessable
 	}
 
 	credentials, err := controller.duressCredentialSeed()

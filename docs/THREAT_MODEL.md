@@ -12,10 +12,10 @@ professional security assessment.
 
 Primary assets are master passwords, derived keys, credential fields, vault
 plaintext, copied secrets, OS-enrolled unlock keys, the external listener's
-private key, and the integrity and availability of the encrypted vault.
-Non-secret but integrity-sensitive assets include KDF parameters,
-format/version fields, revision tokens, lock state, acoustic listener public
-key/device ID configuration, and publication status.
+private key, the acoustic pairing secret, and the integrity and availability
+of the encrypted vault. Non-secret but integrity-sensitive assets include KDF
+parameters, format/version fields, revision tokens, lock state, acoustic
+listener public key/device ID configuration, and publication status.
 
 The design aims to:
 
@@ -48,9 +48,12 @@ The design aims to:
 | Cancelled or failed Touch ID / Windows Hello / Android BiometricPrompt check | Yes | The OS-stored vault key is not returned; master-password unlock remains available |
 | Fingerprint or face added to an Android phone by someone who learned its PIN | Yes, for biometric unlock | The Android Keystore key is created with `setInvalidatedByBiometricEnrollment(true)`, so a new enrollment destroys it; the app removes the sealed vault key and requires the master password before biometrics can be turned on again |
 | Person coercing an on-screen vault unlock | Partly | An optional duress password opens a separately encrypted, believable decoy vault; the unlocked UI does not label it and user edits persist |
-| Nearby observer who hears an acoustic alert | Partly | The sound is observable, but PMA1 fields are anonymous-box encrypted to an already-paired listener |
-| Attacker with the listener public key | Sender authentication is out of scope | Anyone with the public key can forge a plausible anonymous alert; receiver UI and policy must not claim device authentication |
-| Attacker replaying captured audio or PMA1 ciphertext | Partly | The receiver must enforce a timestamp window and deduplicate `(device ID, event ID, kind)`; the sender cannot prevent recording or replay |
+| Nearby observer who hears an acoustic alert | Partly | The sound is observable, but PMA2 fields are sealed with HPKE in PSK mode to an already-paired listener's key and pairing secret |
+| Attacker with the listener public key only | Yes | Cannot forge an alert that opens, and cannot read a recording without the pairing secret |
+| Attacker with the pairing code (listener's owner, anyone shown the code, or a reader of the sender's Fyne preferences) | Device authentication is out of scope | Can forge an alert the listener accepts; receiver UI and policy must present the source as a code holder, not a verified device |
+| Attacker replaying captured audio or PMA2 ciphertext | Partly | The receiver must enforce a timestamp window and deduplicate `(device ID, event ID, kind)`; the sender cannot prevent recording or replay |
+| Recording kept until a quantum computer can break X25519 ("harvest now, decrypt later") | Partly | Opening a PMA2 record also needs the 256-bit pairing secret (RFC 9180 §9.1); the quantum-resistance of this hybrid is plausible but not proven (§9.1.3). The vault is symmetric and keeps about 128-bit security against Grover's algorithm |
+| Offline guesser who orders guesses with a model trained on leaked passwords | Partly | Argon2id cost per guess is unchanged; new master and duress passwords that zxcvbn rates 0 or 1 are refused. English dictionaries only: Ukrainian words and keyboard rows are not recognised |
 | Mute, headphones, noise, sleeping receiver, Android force-stop, crash, or power loss | Delivery guarantee is out of scope | Playback is bounded best effort and must never delay vault cleanup or process exit indefinitely; Android may receive no stopped callback after a force-stop |
 | Forensic observer who can inspect the application data directory | No plausible-deniability guarantee | The optional second PMV1 file and its metadata are detectable even though its contents remain encrypted |
 | Keylogger, accessibility scraper, or malicious Fyne/plugin dependency | No | Secrets are necessarily visible to the local UI process while in use |
@@ -85,8 +88,9 @@ The design aims to:
    implementation are outside the sender's delivery guarantee. The listener
    private key stays on that external receiver.
 8. **Dependencies and toolchain.** Go, Fyne, Oto, `x/crypto`, `x/sys`,
-   `x/image`, the compiler, and the operating system are trusted dependencies
-   and must be kept patched.
+   `x/image`, circl (`hpke` for alert records), zxcvbn-go (password
+   estimator), the compiler, and the operating system are trusted
+   dependencies and must be kept patched.
 
 There is no application network boundary in v0.1 because the product has no
 account or sync protocol. The opt-in acoustic output is a one-way external
@@ -102,8 +106,19 @@ Sessions reuse a salt/key only while a vault is unlocked, so ordinary saves
 change the nonce but not the KDF salt. Password changes create a new salt and
 key.
 
-Residual risk: a weak master password remains guessable offline, and the
-implementation has not received a professional cryptographic audit.
+New master and duress passwords must be at least 12 characters and must not
+be rated 0 or 1 by the zxcvbn estimator
+([guessing policy](SECURITY.md#master-password-guessing-policy)). The vault
+uses only symmetric primitives, so a quantum computer gains at most Grover's
+square-root speedup: about 128-bit security for the 256-bit key, and no
+shortcut around Argon2id's cost per password guess.
+
+Residual risk: a weak master password remains guessable offline. The
+estimator knows English words and Latin keyboard layouts only, so a password
+built from Ukrainian words, the Ukrainian keyboard, or personal facts can pass
+it and still be weak. Vaults created before the check keep their password
+until it is changed. The implementation has not received a professional
+cryptographic audit.
 
 ### Filesystem and concurrency
 
@@ -155,9 +170,37 @@ On Android, leaving the foreground locks immediately rather than using the
 desktop focus-grace policy. Vault files and preferences use the app-private
 `getFilesDir()/fyne` root, the manifest requests only `USE_BIOMETRIC` (no
 network, storage, microphone, or camera permission), and supported backup
-flags are disabled. The current APK is debuggable, however, so a
-development host authorized for the device can inspect it with `run-as`. This
-artifact is not a production or Play security boundary.
+flags are disabled. The APK is not debuggable, so `run-as` and a debugger
+cannot reach the app (0.1.0 and 0.2.0 were debuggable). It is not a Play
+release.
+
+### Impostor updates on Android
+
+Android installs an APK over the app when the package name matches and the
+signing certificate is accepted, and the replacement inherits the app's
+sandbox. It can read the vault file, ask the Keystore to unseal the biometric
+key, and show a fake unlock screen. 0.1.0 and 0.2.0 were signed with
+gomobile's debug key, whose private half is public in Fyne's source, so anyone
+could produce such an update.
+
+Later builds are signed with a release key held only by the maintainer and
+carry an APK Signature Scheme v3 proof of rotation from the gomobile
+certificate, in which the gomobile signer has no rollback capability
+([ADR-0019](adr/0019-android-release-key-rotation.md)). Existing installs
+update in place.
+
+Residual risk:
+
+- Android 5.0 to 8.1 verify only the v1 and v2 signatures, which still come
+  from the gomobile key, so an impostor signed with that key still installs
+  there.
+- On Android 9 and later the protection starts when a rotated build is
+  installed; until then the phone accepts the gomobile key.
+- On Android 9 to 11, a platform bug may let another app's lineage change the
+  capabilities of a signer it shares with this app, and every gomobile-signed
+  app shares the gomobile signer. This has not been tested.
+- Whoever obtains the release key, or the Mac and its Keychain, can sign
+  updates. Losing the key prevents further in-place updates.
 
 ### Touch ID and Windows Hello
 
@@ -209,12 +252,12 @@ Residual risk:
 - Anyone whose fingerprint or face is already enrolled on the phone can unlock
   the vault once biometric unlock is on. That is the convenience the person
   chose; the in-app text says so.
-- The APK is debug-signed with gomobile's public debug key and is
-  debuggable. A host with an authorised `adb` connection can copy the sealed
-  blob (useless without the Keystore key) and can attach a debugger to an
-  unlocked process; anyone holding the public key could build an APK that
-  installs as an update. Both are properties of the debug artifact, not of the
-  biometric design, and the artifact is not a production boundary.
+- An impostor update runs as the app and can ask for the biometric check
+  itself; see [Impostor updates on Android](#impostor-updates-on-android) for
+  where the signing key still allows one. 0.1.0 and 0.2.0 were also
+  debuggable, so a host with an authorised `adb` connection could copy the
+  sealed blob (useless without the Keystore key) and attach a debugger to an
+  unlocked process; later APKs are not debuggable.
 - A rooted or compromised OS, or a Keystore implementation that ignores its
   authentication flags, is outside this model.
 - Phones on Android 8–10 are told that biometric unlock needs Android 11; they
@@ -248,9 +291,11 @@ same-user malware, or filesystem forensics.
 
 ## Acoustic duress alert
 
-Pairing is primary-vault-only and stores only the listener's public key, a
-random device ID, and an enabled flag. The listener creates and retains the
-private key. While the duress vault is actively unlocked, an explicit
+Pairing is primary-vault-only and stores the pairing code (the listener's
+public key and a 256-bit pairing secret), a random device ID, and an enabled
+flag. The listener creates and retains the private key and creates the
+pairing secret. The pairing code is a secret kept in Fyne's unencrypted
+preferences file, so a same-user process that reads it can forge alerts. While the duress vault is actively unlocked, an explicit
 **Lock vault** prepares two independent encrypted records with a shared event
 ID. An eligible application-close path either prepares the same pair from the
 active session or, on Android, consumes the opaque pair cached immediately
@@ -260,9 +305,13 @@ transitions play nothing, so Alt-Tab or Android Home/app switch cannot expose
 the feature. Android foreground return wipes the pending pair; a later stopped
 callback may consume it once.
 
-NaCl anonymous boxes provide recipient confidentiality and ciphertext
-integrity, but no sender authentication. Anyone who knows the public key can
-forge a plausible event. A captured valid record remains replayable unless the
+HPKE in PSK mode (RFC 9180,
+[ADR-0020](adr/0020-pma2-hpke-psk-duress-alert.md)) gives the listener
+confidentiality and ciphertext integrity, and shows that the sender held the
+pairing secret. It does not show which paired device sent a record: anyone
+with the pairing code can forge a plausible event. Reading a record needs
+both the listener's private key and the pairing secret, so a recording
+survives a later break of X25519 alone. A captured valid record remains replayable unless the
 receiver rejects stale timestamps and durably deduplicates `(device ID, event
 ID, kind)`. CRC-16/X-25 detects noisy-channel corruption only and adds no
 security property.
@@ -285,7 +334,7 @@ physical speaker-to-microphone FSK result.
 
 There is no cloud or peer sync, browser extension, secure import/export,
 general multi-vault selection, remote wipe, Android biometric unlock below
-Android 11, Android `FLAG_SECURE`, Play AAB/release signing pipeline,
+Android 11, Android `FLAG_SECURE`, Play AAB pipeline,
 cross-platform hardware-backed key-storage guarantee, acoustic receiver
 application, or master-password recovery in v0.2.
 Adding any of these changes trust boundaries and requires a new threat-model

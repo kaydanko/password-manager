@@ -13,6 +13,7 @@ import (
 	"passwordmanager/internal/application"
 	"passwordmanager/internal/domain"
 	"passwordmanager/internal/generator"
+	"passwordmanager/internal/passwordstrength"
 	"passwordmanager/internal/platform/biometrics"
 )
 
@@ -31,6 +32,11 @@ var (
 	// MinMasterPasswordRunes characters.
 	ErrPasswordTooShort = errors.New(
 		"master password must be at least 12 characters",
+	)
+	// ErrPasswordTooGuessable means the master password is among the first
+	// ones guessing tools try, as judged by passwordstrength.
+	ErrPasswordTooGuessable = errors.New(
+		"master password is too easy to guess",
 	)
 	// ErrMutationNotApplied means a credential change was rolled back because
 	// the immediate save failed. The last saved vault is still open and the
@@ -111,6 +117,17 @@ func PresentError(err error) *PresentedError {
 	case errors.Is(err, ErrPasswordTooShort):
 		return &PresentedError{
 			Message: "Use at least 12 characters for the master password.",
+			Cause:   err,
+		}
+	case errors.Is(err, ErrPasswordTooGuessable):
+		// The hint under the entry already says why and what to do instead.
+		return &PresentedError{
+			Message: "Choose a harder master password.",
+			Cause:   err,
+		}
+	case errors.Is(err, ErrDuressPasswordTooGuessable):
+		return &PresentedError{
+			Message: "Choose a harder duress password.",
 			Cause:   err,
 		}
 	case errors.Is(err, ErrDuressPasswordConfirmation):
@@ -240,21 +257,22 @@ func (controller *Controller) IsDuressSession() bool {
 	return controller.service.IsDuressSession()
 }
 
-// ValidateDuressAlertRecipientPublicKey keeps presentation code behind the
-// application boundary while pairing a receiver.
-func (controller *Controller) ValidateDuressAlertRecipientPublicKey(
-	recipientPublicKey []byte,
+// ValidateDuressAlertPairing keeps presentation code behind the application
+// boundary while pairing a receiver.
+func (controller *Controller) ValidateDuressAlertPairing(
+	recipientPublicKey, pairingSecret []byte,
 ) error {
-	return application.ValidateDuressAlertRecipientPublicKey(recipientPublicKey)
+	return application.ValidateDuressAlertPairing(recipientPublicKey, pairingSecret)
 }
 
-// PrepareDuressAlert returns only opaque PMA1 ciphertext records. The
+// PrepareDuressAlert returns only opaque PMA2 ciphertext records. The
 // controller never receives vault keys or alert plaintext.
 func (controller *Controller) PrepareDuressAlert(
-	recipientPublicKey, deviceID []byte,
+	recipientPublicKey, pairingSecret, deviceID []byte,
 ) (application.DuressAlertRecords, error) {
 	return controller.service.PrepareDuressAlert(
 		recipientPublicKey,
+		pairingSecret,
 		deviceID,
 	)
 }
@@ -397,6 +415,11 @@ func validateNewMasterPassword(
 	if utf8.RuneCountInString(masterPassword) < MinMasterPasswordRunes {
 		return ErrPasswordTooShort
 	}
+	// A stolen vault file can be attacked offline without limit, and guessing
+	// tools try likely passwords first. Refuse the ones they reach early.
+	if passwordstrength.Assess(masterPassword).Verdict == passwordstrength.Refused {
+		return ErrPasswordTooGuessable
+	}
 	return nil
 }
 
@@ -499,6 +522,11 @@ func (controller *Controller) CheckBiometricInvalidation() bool {
 // it off. It is false when biometric unlock cannot be enabled right now or is
 // already enabled again.
 func (controller *Controller) TakeBiometricReenrollOffer() bool {
+	if controller.service.IsDuressSession() {
+		// The decoy vault must not re-enroll under the primary vault's ID.
+		// The offer is left pending for the next primary unlock.
+		return false
+	}
 	if !controller.biometricReenrollOffer.Swap(false) {
 		return false
 	}
@@ -588,7 +616,11 @@ func (controller *Controller) UnlockWithBiometrics() error {
 // EnrollBiometrics stores the unlocked vault's key behind biometric
 // protection. The vault must already be unlocked with the master password.
 func (controller *Controller) EnrollBiometrics() error {
-	if !controller.BiometricsAvailable() {
+	if !controller.BiometricsAvailable() ||
+		controller.service.IsDuressSession() {
+		// Enrollment is keyed by the vault file, so from the decoy vault it
+		// would replace the primary vault's entry. The error is the ordinary
+		// "unavailable" one, which says nothing about duress.
 		return biometrics.ErrUnavailable
 	}
 
@@ -618,6 +650,10 @@ func (controller *Controller) BiometricEnrollmentPrompts() bool {
 
 // DisableBiometrics removes any stored vault key.
 func (controller *Controller) DisableBiometrics() error {
+	if controller.service.IsDuressSession() {
+		// Same reason as EnrollBiometrics: the entry is the primary vault's.
+		return biometrics.ErrUnavailable
+	}
 	controller.biometricReenrollOffer.Store(false)
 	if controller.biometrics == nil {
 		return nil

@@ -9,20 +9,32 @@ import (
 	"passwordmanager/internal/domain"
 )
 
-// Duress-alert protocol widths and versions are fixed for PMA1 version 1.
+// Duress-alert protocol widths and versions are fixed for PMA2 version 2.
+// PMA2 replaced PMA1's NaCl anonymous box with HPKE in PSK mode (RFC 9180)
+// at the same 48-byte overhead, so a record is still 97 bytes long.
 const (
-	DuressAlertDeviceIDLength  = 16
-	DuressAlertEventIDLength   = 16
-	DuressAlertRecordVersion   = 1
-	DuressAlertMaxRecordLength = duressAlertWireHeaderLength +
-		cryptography.AnonymousBoxOverhead + duressAlertPlaintextLength
+	DuressAlertDeviceIDLength           = 16
+	DuressAlertEventIDLength            = 16
+	DuressAlertRecipientPublicKeyLength = cryptography.HPKEPSKPublicKeyLength
+	DuressAlertPairingSecretLength      = cryptography.HPKEPSKSecretLength
+	DuressAlertRecordVersion            = 2
+	DuressAlertMaxRecordLength          = duressAlertWireHeaderLength +
+		cryptography.HPKEPSKOverhead + duressAlertPlaintextLength
 
 	duressAlertWireHeaderLength = 4 + 1 + 2
 	duressAlertPlaintextLength  = 1 + 1 + 8 +
 		DuressAlertEventIDLength + DuressAlertDeviceIDLength
 )
 
-var duressAlertMagic = [4]byte{'P', 'M', 'A', '1'}
+var duressAlertMagic = [4]byte{'P', 'M', 'A', '2'}
+
+// HPKE context labels. They are public protocol constants that a receiver
+// passes back unchanged; they only separate PMA2 keys from any other use of
+// the same receiver key or pairing secret.
+var (
+	duressAlertHPKEInfo  = []byte("passwordmanager PMA2 duress alert")
+	duressAlertHPKEPSKID = []byte("passwordmanager PMA2 pairing secret")
+)
 
 // DuressAlertKind is the encrypted one-byte semantic record kind.
 type DuressAlertKind uint8
@@ -41,6 +53,9 @@ var (
 	ErrInvalidDuressAlertRecipient = errors.New(
 		"invalid duress alert recipient key",
 	)
+	ErrInvalidDuressAlertPairingSecret = errors.New(
+		"invalid duress alert pairing secret",
+	)
 	ErrInvalidDuressAlertDeviceID = errors.New(
 		"invalid duress alert device ID",
 	)
@@ -51,21 +66,25 @@ var (
 	)
 )
 
-// ValidateDuressAlertRecipientPublicKey is the presentation-safe boundary for
-// anonymous-box recipient validation. It intentionally collapses every
-// malformed or low-order key into one application error.
-func ValidateDuressAlertRecipientPublicKey(recipientPublicKey []byte) error {
-	if err := cryptography.ValidateAnonymousBoxPublicKey(recipientPublicKey); err != nil {
+// ValidateDuressAlertPairing is the presentation-safe boundary for checking a
+// receiver's pairing values. It collapses every malformed or low-order key
+// into one error and every unusable secret into another.
+func ValidateDuressAlertPairing(recipientPublicKey, pairingSecret []byte) error {
+	switch cryptography.ValidateHPKEPSKPairing(recipientPublicKey, pairingSecret) {
+	case nil:
+		return nil
+	case cryptography.ErrInvalidHPKESecret:
+		return ErrInvalidDuressAlertPairingSecret
+	default:
 		return ErrInvalidDuressAlertRecipient
 	}
-	return nil
 }
 
-// PrepareDuressAlert creates two PMA1 ciphertext records only while the
+// PrepareDuressAlert creates two PMA2 ciphertext records only while the
 // secondary vault is actively unlocked. It deliberately never reads the vault
 // session, vault key, filename, or credential data.
 func (service *VaultService) PrepareDuressAlert(
-	recipientPublicKey, deviceID []byte,
+	recipientPublicKey, pairingSecret, deviceID []byte,
 ) (DuressAlertRecords, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -73,8 +92,8 @@ func (service *VaultService) PrepareDuressAlert(
 	if service.state != domain.VaultUnlocked || !service.duress {
 		return nil, ErrDuressAlertUnavailable
 	}
-	if err := ValidateDuressAlertRecipientPublicKey(recipientPublicKey); err != nil {
-		return nil, ErrInvalidDuressAlertRecipient
+	if err := ValidateDuressAlertPairing(recipientPublicKey, pairingSecret); err != nil {
+		return nil, err
 	}
 	if len(deviceID) != DuressAlertDeviceIDLength {
 		return nil, ErrInvalidDuressAlertDeviceID
@@ -92,6 +111,7 @@ func (service *VaultService) PrepareDuressAlert(
 		eventID[:],
 		deviceID,
 		recipientPublicKey,
+		pairingSecret,
 	)
 	if err != nil {
 		return nil, err
@@ -102,6 +122,7 @@ func (service *VaultService) PrepareDuressAlert(
 		eventID[:],
 		deviceID,
 		recipientPublicKey,
+		pairingSecret,
 	)
 	if err != nil {
 		return nil, err
@@ -112,7 +133,7 @@ func (service *VaultService) PrepareDuressAlert(
 func sealDuressAlertRecord(
 	kind DuressAlertKind,
 	timestamp int64,
-	eventID, deviceID, recipientPublicKey []byte,
+	eventID, deviceID, recipientPublicKey, pairingSecret []byte,
 ) ([]byte, error) {
 	plaintext := make([]byte, duressAlertPlaintextLength)
 	defer wipe(plaintext)
@@ -122,17 +143,36 @@ func sealDuressAlertRecord(
 	copy(plaintext[10:26], eventID)
 	copy(plaintext[26:42], deviceID)
 
-	sealed, err := cryptography.SealAnonymous(plaintext, recipientPublicKey)
-	if err != nil || len(sealed) != cryptography.AnonymousBoxOverhead+len(plaintext) {
+	header := duressAlertWireHeader()
+	// The header is the HPKE associated data, so a receiver that checks the
+	// tag also knows the magic, version and length were not altered.
+	sealed, err := cryptography.SealHPKEPSK(
+		plaintext,
+		recipientPublicKey,
+		pairingSecret,
+		duressAlertHPKEPSKID,
+		duressAlertHPKEInfo,
+		header,
+	)
+	if err != nil || len(sealed) != cryptography.HPKEPSKOverhead+len(plaintext) {
 		return nil, ErrDuressAlertPreparation
 	}
 
-	record := make([]byte, duressAlertWireHeaderLength+len(sealed))
-	copy(record[:4], duressAlertMagic[:])
-	record[4] = DuressAlertRecordVersion
-	binary.BigEndian.PutUint16(record[5:7], uint16(len(sealed)))
-	copy(record[duressAlertWireHeaderLength:], sealed)
+	record := make([]byte, 0, duressAlertWireHeaderLength+len(sealed))
+	record = append(record, header...)
+	record = append(record, sealed...)
 	return record, nil
+}
+
+func duressAlertWireHeader() []byte {
+	header := make([]byte, duressAlertWireHeaderLength)
+	copy(header[:4], duressAlertMagic[:])
+	header[4] = DuressAlertRecordVersion
+	binary.BigEndian.PutUint16(
+		header[5:7],
+		uint16(cryptography.HPKEPSKOverhead+duressAlertPlaintextLength),
+	)
+	return header
 }
 
 func parseDuressAlertWireRecord(record []byte) ([]byte, error) {
@@ -146,7 +186,7 @@ func parseDuressAlertWireRecord(record []byte) ([]byte, error) {
 		return nil, ErrUnsupportedDuressAlertVersion
 	}
 	sealedLength := int(binary.BigEndian.Uint16(record[5:7]))
-	if sealedLength != cryptography.AnonymousBoxOverhead+duressAlertPlaintextLength ||
+	if sealedLength != cryptography.HPKEPSKOverhead+duressAlertPlaintextLength ||
 		duressAlertWireHeaderLength+sealedLength != len(record) {
 		return nil, ErrInvalidDuressAlertRecord
 	}

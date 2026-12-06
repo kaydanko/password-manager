@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted
+Accepted. The record encryption, pairing, and PMA1 wire format are
+superseded by [ADR-0020](0020-pma2-hpke-psk-duress-alert.md): PMA2 seals each
+record with HPKE in PSK mode to the listener's key and a shared pairing
+secret. The triggers, the two-record event, and the delivery limits below
+still apply.
 
 ## Context
 

@@ -25,9 +25,10 @@ format**.
   about vendor app locks. The new texts follow the phone's language
   (Ukrainian or English). See ADR-0018.
 - The Android APK declares one permission, `USE_BIOMETRIC`, and the packaging
-  script refuses any other. It adds the Java bridge as `classes2.dex` and
-  re-signs with the same gomobile debug certificate as 0.1.0, pinned by
-  SHA-256, so the update installs over an existing copy and keeps its vault.
+  script refuses any other. It adds the Java bridge as `classes2.dex`. The
+  0.2.0 APK was then re-signed with the same gomobile debug certificate as
+  0.1.0 so it installed over an existing copy; later builds use the release
+  key described under Security.
 
 - A way out of a forgotten master password. The unlock screen now offers
   **Forgot your master password?**, which explains that the vault cannot be
@@ -80,6 +81,53 @@ format**.
 - The rail's search field is labelled **Search items** rather than "Search
   vault". There is one vault and it is already open; what the field narrows is
   the list of records beside it.
+
+### Security
+
+- The Android APK is signed with the project's own release key. 0.1.0 and
+  0.2.0 were signed with gomobile's debug key, whose private half is
+  published in Fyne's source, so anyone could build an APK with the package
+  name `com.syntrope.passwordmanager` that Android would accept as an update
+  and that could read the vault after the next unlock. The new APK carries a
+  v3 signing lineage from the gomobile key to the release key, so it installs
+  over 0.1.0 and 0.2.0 and keeps the vault. Once it is installed, Android 9
+  and newer refuse any APK signed with the gomobile key alone, including one
+  that tries to roll the key back. Android 5.0 to 8.1 do not support
+  rotation and keep trusting the gomobile key. See ADR-0019.
+- The Android APK is no longer debuggable, so `adb run-as` cannot read the
+  app's files, and the packaging script refuses a debuggable build. The file
+  is now named `PasswordManager-<version>-android-arm64.apk`, without
+  `-debug`.
+- The acoustic duress alert uses a new record format, PMA2. Each record is
+  sealed with HPKE in PSK mode (RFC 9180) to the listener's X25519 key and a
+  256-bit pairing secret, instead of PMA1's NaCl anonymous box to the key
+  alone. A recording of an alert now stays unreadable to someone who later
+  breaks X25519, for example with a quantum computer, unless they also have
+  the pairing secret; RFC 9180 calls this protection plausible but not
+  proven. Only a holder of the pairing code can now make an alert the
+  listener accepts. The record is still 97 bytes and the sound is unchanged
+  in length. The pairing code (public key and secret, 64 bytes as Base64URL)
+  is a secret: it is entered in a masked field and stored in the app's
+  preferences file, which is not encrypted. A PMA1 pairing is removed on
+  update and must be redone. See ADR-0020.
+- New master and duress passwords are checked against the zxcvbn guessing
+  estimator. One it rates 0 or 1 (common passwords, English words, names,
+  keyboard runs, l33t spellings, dates, and their combinations, under about
+  2×10⁸ estimated guesses) is refused; 2 or 3 is accepted with a warning. A
+  line under the field shows the verdict while you type. The check knows
+  English only: Ukrainian words and the Ukrainian keyboard layout are not
+  recognised. Existing vaults are not re-checked.
+- In the duress vault, Security & Backup no longer shows or changes the
+  primary vault's biometric unlock. The card appeared there, said whether the
+  primary vault had biometric unlock on, and could turn it on or off; the decoy
+  session also used up the offer to re-enable it after the phone's biometrics
+  changed.
+
+### Vault format
+
+- Unchanged. PMV1 already uses only symmetric primitives (Argon2id and
+  XChaCha20-Poly1305 with 256-bit keys), which a quantum computer weakens to
+  about 128-bit security at most.
 
 ## [0.1.0] - 2026-07-26
 

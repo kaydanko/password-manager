@@ -173,8 +173,8 @@ func TestResetScreenSubmitCreatesAReplacementVault(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("reset screen owns %d secret entries, want 2", len(entries))
 	}
-	entries[0].SetText("replacement password")
-	entries[1].SetText("replacement password")
+	entries[0].SetText("copper-meadow-violin")
+	entries[1].SetText("copper-meadow-violin")
 
 	erase.Tapped(&fyne.PointEvent{})
 	select {
@@ -186,7 +186,7 @@ func TestResetScreenSubmitCreatesAReplacementVault(t *testing.T) {
 	if service.resetCalls != 1 {
 		t.Fatalf("service reset calls = %d, want 1", service.resetCalls)
 	}
-	if string(service.createdPassword) != "replacement password" {
+	if string(service.createdPassword) != "copper-meadow-violin" {
 		t.Fatalf(
 			"reset used password %q",
 			string(service.createdPassword),
@@ -218,6 +218,12 @@ func TestResetVaultRejectsInvalidPasswordsBeforeErasing(t *testing.T) {
 			confirmation: "short",
 			want:         ErrPasswordTooShort,
 		},
+		{
+			name:         "too easy to guess",
+			password:     "replacement password",
+			confirmation: "replacement password",
+			want:         ErrPasswordTooGuessable,
+		},
 	}
 
 	for _, test := range tests {
@@ -248,8 +254,8 @@ func TestResetVaultRemovesTheStaleBiometricKey(t *testing.T) {
 	controller.SetBiometrics(store, "vault-id")
 
 	if err := controller.ResetVault(
-		"replacement password",
-		"replacement password",
+		"copper-meadow-violin",
+		"copper-meadow-violin",
 	); err != nil {
 		t.Fatalf("ResetVault: %v", err)
 	}
@@ -272,8 +278,8 @@ func TestResetVaultKeepsTheBiometricKeyWhenErasureFails(t *testing.T) {
 	controller.SetBiometrics(store, "vault-id")
 
 	err := controller.ResetVault(
-		"replacement password",
-		"replacement password",
+		"copper-meadow-violin",
+		"copper-meadow-violin",
 	)
 	if !errors.Is(err, failure) {
 		t.Fatalf("ResetVault error = %v, want %v", err, failure)

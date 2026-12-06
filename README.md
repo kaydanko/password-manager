@@ -2,14 +2,16 @@
 
 Password manager is a local-first password manager written in Go with a Fyne
 interface. Version 0.2.0 supports desktop use and an installable Android arm64
-debug build. It keeps an authenticated primary vault and an optional encrypted
+build. It keeps an authenticated primary vault and an optional encrypted
 decoy vault on the local device and does not require an account.
 
 ## Status
 
 Implemented in v0.2:
 
-- create, unlock, lock, and change the master password;
+- create, unlock, lock, and change the master password; a new master or
+  duress password that dictionary and pattern guessing would find early is
+  refused, and the form says why while you type;
 - add, edit, delete, search, and copy credentials;
 - generate passwords with cryptographically secure randomness;
 - configurable inactivity locking and conditional clipboard clearing;
@@ -24,18 +26,25 @@ Implemented in v0.2:
   editable decoy vault without identifying it on the unlocked screen;
 - optional acoustic duress alert to an already-paired listener, attempting to
   play encrypted `COMPROMISE` then `SOS` records after an explicit decoy-vault
-  lock or an eligible application-close path;
+  lock or an eligible application-close path; each record is sealed with
+  HPKE in PSK mode to the listener's key and a shared pairing secret, so a
+  recording stays unreadable if only the public key is later broken by a
+  quantum computer;
 - a phone-first Android shell with one-pane list/detail navigation, touch
   actions, and immediate locking when the app enters the background;
-- a verified, debug-signed Android arm64 APK whose only permission is
-  `USE_BIOMETRIC`, with no network permission and Android backup disabled;
+- a verified Android arm64 APK whose only permission is `USE_BIOMETRIC`,
+  with no network permission, Android backup disabled, not debuggable, and
+  signed with the project's release key rotated from the gomobile debug key
+  that 0.1.0 and 0.2.0 used;
 - isolated, auto-exiting native QA mode.
 
 Not implemented yet: network sync, browser extensions, import/export, or
 master-password recovery. Android screen-capture blocking is unavailable, and
 Android biometric unlock needs Android 11 (API 30) or newer: older phones are
-told so and keep the master password. The Android artifact is debug-signed and arm64-only;
-it is not a Play release. The macOS installer is ad-hoc signed rather than
+told so and keep the master password. The Android artifact is arm64-only and
+not a Play release. On Android 5.0 to 8.1 an APK signed with the old, public
+gomobile debug key can still replace the app; see
+[ADR-0019](docs/adr/0019-android-release-key-rotation.md). The macOS installer is ad-hoc signed rather than
 Developer ID signed and notarized.
 
 ## Install on macOS
@@ -78,8 +87,11 @@ only offer to erase the vault and start a new one.
 
 ## Build and install on Android
 
-The supported Android artifact is an arm64 debug APK. With Android Studio's
-SDK, NDK `27.1.12297006`, JBR, and platform tools installed:
+The supported Android artifact is an arm64 APK signed with the project's
+release key. Building it needs Android Studio's SDK, NDK `27.1.12297006`, JBR,
+and platform tools, plus that key (see
+[Android build how-to](docs/HOW_TO.md#package-install-and-inspect-the-android-build);
+without the key the script stops before building):
 
 ```sh
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}"
@@ -89,7 +101,7 @@ export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Con
 export PATH="$JAVA_HOME/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
 
 make package-android
-apk="dist/PasswordManager-$(tr -d '[:space:]' < VERSION)-android-arm64-debug.apk"
+apk="dist/PasswordManager-$(tr -d '[:space:]' < VERSION)-android-arm64.apk"
 adb install -r "$apk"
 adb shell am start -W \
   -n com.syntrope.passwordmanager/org.golang.app.GoNativeActivity
@@ -97,9 +109,10 @@ adb shell am start -W \
 
 The packaging script runs targeted tests, installs the pinned Fyne packaging
 CLI, builds from an isolated source snapshot, verifies the APK signature and
-manifest, compiles the Java biometric bridge into `classes2.dex`, re-signs
-with the same gomobile debug certificate as 0.1.0 so the update installs over
-an existing copy, refuses any permission other than `USE_BIOMETRIC`, and
+manifest, compiles the Java biometric bridge into `classes2.dex`, signs with
+the release key plus the committed proof of rotation from the gomobile debug
+key (so the update installs over 0.1.0 and 0.2.0 and keeps the vault),
+refuses a debuggable APK or any permission other than `USE_BIOMETRIC`, and
 publishes the artifact only after those checks pass. See
 [Android build how-to](docs/HOW_TO.md#package-install-and-inspect-the-android-build)
 for SDK requirements, log capture, and the exact security limitations.
@@ -145,8 +158,9 @@ launcher refuses the production and fallback data directories.
   clipboard and locking behavior, and reporting.
 - [PMV1 vault format](docs/VAULT_FORMAT.md) - exact binary layout,
   validation, errors, and compatibility fixture.
-- [Acoustic alert protocol](docs/ACOUSTIC_ALERT_PROTOCOL.md) - exact PMA1
-  record, FSK framing, listener contract, and replay requirements.
+- [Acoustic alert protocol](docs/ACOUSTIC_ALERT_PROTOCOL.md) - exact PMA2
+  record, HPKE parameters, FSK framing, listener contract, and replay
+  requirements.
 - [Rules for coding agents](docs/AI_RULES.md) - security invariants and
   review gates for future changes.
 - [Security policy](SECURITY.md) - short reporting and support summary.
@@ -166,6 +180,10 @@ initiation path while the process is alive; Home/app-switch never emits, a
 later stopped callback is best effort, and force-stop cannot be handled.
 Oto/Oboe is packaged, but no Android speaker-to-microphone hardware result is
 claimed. Playback can also be defeated by mute, headphones or Bluetooth
-routing, noise, receiver state, crash, or power loss, and it does not
-authenticate the sender or notify arbitrary nearby devices.
+routing, noise, receiver state, crash, or power loss. Anyone with the pairing
+code, which the app keeps unencrypted in its preferences, can create an
+alert; the receiver cannot tell which paired device sent one, and the sound
+notifies no arbitrary nearby device. The password-guessing check knows
+English words and Latin keyboard layouts only, so a password built from
+Ukrainian words or the Ukrainian keyboard can pass it and still be weak.
 See the [threat model](docs/THREAT_MODEL.md) for the full boundary.

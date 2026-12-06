@@ -36,6 +36,16 @@ func TestControllerValidatesAndBuildsDuressVaultSeed(t *testing.T) {
 		t.Fatal("service called after too-short duress password")
 	}
 
+	if err := controller.ConfigureDuressPassword(
+		"pressure password",
+		"pressure password",
+	); !errors.Is(err, ErrDuressPasswordTooGuessable) {
+		t.Fatalf("guessable password error = %v, want too guessable", err)
+	}
+	if service.duressPassword != nil {
+		t.Fatal("service called after a guessable duress password")
+	}
+
 	const pressurePassword = "calm alternate password"
 	if err := controller.ConfigureDuressPassword(
 		pressurePassword,

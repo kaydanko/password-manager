@@ -285,6 +285,8 @@ func inlineErrorLabel(text string) *widget.Label {
 func isInlineValidationError(err error) bool {
 	return errors.Is(err, ErrPasswordConfirmation) ||
 		errors.Is(err, ErrPasswordTooShort) ||
+		errors.Is(err, ErrPasswordTooGuessable) ||
+		errors.Is(err, ErrDuressPasswordTooGuessable) ||
 		errors.Is(err, ErrDuressPasswordConfirmation) ||
 		errors.Is(err, ErrDuressPasswordTooShort) ||
 		errors.Is(err, appservice.ErrDuressAlreadyConfigured) ||

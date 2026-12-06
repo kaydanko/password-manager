@@ -82,6 +82,8 @@ func (application *Application) showVaultSetup(mode vaultSetupMode) {
 		"The master password never leaves this device. There is no recovery service.",
 		columnWidth,
 	)
+	strength := newStrengthHint(columnWidth)
+	strength.watch(master)
 
 	var create actionButton
 	if reset {
@@ -196,6 +198,7 @@ func (application *Application) showVaultSetup(mode vaultSetupMode) {
 		formItems,
 		captionText(palette, "Master password"),
 		master,
+		strength.label,
 		captionText(palette, "Confirm password"),
 		confirm,
 		status.label,
@@ -223,6 +226,7 @@ func (application *Application) showVaultSetup(mode vaultSetupMode) {
 		formItems...,
 	)
 	status.bind(form)
+	strength.bind(form)
 
 	title := "Create your vault"
 	subtitle := "One encrypted file on this device. No account, no cloud, no " +

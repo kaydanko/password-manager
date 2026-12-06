@@ -34,11 +34,13 @@ floor. Go 1.26.3 has known reachable standard-library advisories.
 
 ## Package, install, and inspect the Android build
 
-The supported Android output is a debug-signed arm64 APK. It is suitable for
-development and device QA, not Play distribution or production secrets.
-Install Android Studio's SDK, NDK `27.1.12297006`, JBR, build tools (including
-`apksigner` and `aapt`, or `apkanalyzer`), and platform tools. This macOS setup
-matches the locally verified toolchain; override the paths on another host:
+The supported Android output is an arm64 APK signed with the project's release
+key. It is not a Play release. Install Android Studio's SDK, NDK
+`27.1.12297006`, JBR, build tools (including `apksigner` and `aapt`, or
+`apkanalyzer`; the script uses the newest installed version), and platform
+tools, and have the release keystore on the machine (see
+[Android release key](#android-release-key) below). This macOS setup matches
+the locally verified toolchain; override the paths on another host:
 
 ```sh
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}"
@@ -57,29 +59,76 @@ an isolated source snapshot, and publish only a signature- and
 manifest-verified artifact:
 
 ```text
-dist/PasswordManager-<version>-android-arm64-debug.apk
+dist/PasswordManager-<version>-android-arm64.apk
 ```
+
+0.1.0 and 0.2.0 were named `…-android-arm64-debug.apk`; the name changed with
+the signing key.
 
 The verifier requires package `com.syntrope.passwordmanager`, the Fyne native
 activity and library metadata, adaptive and round launcher icons, backup
-disabled, a `versionCode` equal to the main-package `FyneApp.toml` `Build`, and
-exactly one permission, `USE_BIOMETRIC` (so no INTERNET, external-storage, or
-RECORD_AUDIO). FSK is speaker output, so the sender does not need microphone
-permission.
+disabled, `android:debuggable="false"`, a `versionCode` equal to the
+main-package `FyneApp.toml` `Build`, and exactly one permission,
+`USE_BIOMETRIC` (so no INTERNET, external-storage, or RECORD_AUDIO). FSK is
+speaker output, so the sender does not need microphone permission.
 
 The script also compiles the biometric bridge
 (`internal/platform/biometrics/java`) with the JBR `javac` against
 `platforms/android-35/android.jar`, dexes it with `d8`, adds it as
-`classes2.dex`, and re-signs the APK. Re-signing reuses the certificate Fyne
-signed with, gomobile's public debug certificate, and fails unless its SHA-256
-is the pinned `7406e14b…6973846`: a different certificate would make Android
-refuse to install the update over an existing copy. It needs `zip` and
-`openssl` on the path and the Android 35 platform installed.
+`classes2.dex`, and signs the APK again. Fyne signs with gomobile's debug key,
+whose private half is public, so the script uses that key only as the old
+signer in the committed lineage `build/android/signing-lineage.bin` and signs
+with the release key as the current one. It stops unless:
+
+- the lineage file matches its pinned SHA-256 and names exactly two signers,
+  gomobile's certificate `7406e14b…6973846` and then the release certificate
+  `091bba0c…bdb965cc`;
+- the old signer keeps only the installed-data capability, so on Android 9
+  and newer an APK signed with the gomobile key alone can neither update nor
+  roll back the app;
+- the signed APK has v1, v2 and v3 signatures, its v3 signer is the release
+  certificate, Android 8.1 and older see the gomobile certificate, and there
+  is no v3.1 block.
+
+Rotation applies from Android 9 (`--rotation-min-sdk-version 28`). Android
+5.0 to 8.1 read only the v1 and v2 signatures, which stay with the first
+signer of the lineage, so on those versions the app still trusts gomobile's
+key; see [ADR-0019](adr/0019-android-release-key-rotation.md). The script
+needs `zip` and `openssl` on the path and the Android 35 platform installed.
+
+### Android release key
+
+The release key is a PKCS#12 keystore outside the repository, by default
+`~/.config/syntrope/keys/password-manager-android.p12` with alias
+`password-manager`; set `PASSWORD_MANAGER_ANDROID_KEYSTORE` to use another
+path. The script refuses a keystore inside the repository or one that group
+or other users can read. It takes the keystore password from the macOS
+Keychain item `syntrope.password-manager.android-signing`; without that item
+`apksigner` asks for it in the terminal. To check the key before a build:
+
+```sh
+security find-generic-password -s syntrope.password-manager.android-signing -w |
+  keytool -list -v -storetype PKCS12 \
+    -keystore ~/.config/syntrope/keys/password-manager-android.p12 \
+    -alias password-manager | grep SHA256
+```
+
+The fingerprint must start `09:1B:BA:0C` and end `BD:B9:65:CC`; the full value
+is `ANDROID_RELEASE_CERT_SHA256` in `build/android/package.sh`.
+
+Keep an offline copy of the `.p12` file and its password, for example in the
+password manager and on an encrypted drive. Android accepts an update only
+from a key the installed copy trusts, so a lost key ends updates for existing
+installs: people would have to uninstall, which deletes the vault, and
+install again. A new key can be added later only by signing a new lineage
+with the current one. If the key is stolen, whoever holds it can ship an
+update that reads the vault after the next unlock, and Android has no remote
+revocation.
 
 Install and start the current artifact on an arm64 emulator or attached device:
 
 ```sh
-apk="dist/PasswordManager-$(tr -d '[:space:]' < VERSION)-android-arm64-debug.apk"
+apk="dist/PasswordManager-$(tr -d '[:space:]' < VERSION)-android-arm64.apk"
 adb devices
 adb install -r "$apk"
 adb logcat -c
@@ -91,21 +140,22 @@ adb logcat --pid="$app_pid" -v threadtime
 ```
 
 Stop the final command with Ctrl-C. Before sharing logs, inspect them and
-remove device identifiers or synthetic test inputs; never exercise this flow
-with real credentials in a debug build.
+remove device identifiers or synthetic test inputs; use test credentials, never
+real ones, on a device you are debugging.
 
 The vault and Fyne preferences use Fyne's `getFilesDir()/fyne` root inside the
 Android app sandbox, normally
 `/data/user/0/com.syntrope.passwordmanager/files/fyne`. No storage permission
-is requested. Because this APK is debuggable, a development host can inspect
-the sandbox through `run-as`:
+is requested. The APK is not debuggable, so `adb shell run-as
+com.syntrope.passwordmanager` is refused and a development host cannot read
+the sandbox; 0.1.0 and 0.2.0 were debuggable and allowed it. To inspect files
+on an emulator, set `android:debuggable="true"` in a local copy of
+`cmd/password-manager/AndroidManifest.xml` and package it with Fyne by hand.
+Such a build carries only gomobile's signature, so it installs only where the
+release build is not installed, and `build/android/package.sh` refuses to
+sign it.
 
-```sh
-adb shell run-as com.syntrope.passwordmanager ls -la files/fyne
-```
-
-This access is another reason not to distribute the debug APK. The manifest
-sets both `allowBackup` and `fullBackupContent` to false; the pinned packager
+The manifest sets both `allowBackup` and `fullBackupContent` to false; the pinned packager
 cannot compile Android's newer `dataExtractionRules` resource, so release
 hardening must revisit backup policy with a modern release toolchain.
 
@@ -140,9 +190,9 @@ shown as unavailable: there is no Android `FLAG_SECURE` integration. Oto's
 Android Oboe backend is packaged for FSK playback, but this repository has not
 qualified a real Android speaker-to-microphone path.
 
-An Android App Bundle is not produced. A Play-ready release still requires
-`bundletool`, user-owned release signing material and secure keystore handling,
-release manifest review, `FLAG_SECURE`, and physical-device FSK QA. Do not relabel or redistribute the debug APK as a release.
+An Android App Bundle is not produced. A Play release would still need
+`bundletool`, a decision on Play App Signing for the release key, release
+manifest review, `FLAG_SECURE`, and physical-device FSK QA.
 
 ## Package the macOS installer
 
@@ -296,7 +346,11 @@ configure Windows ACLs.
 ## Change the master password
 
 1. Unlock the vault and open **Security & backup**.
-2. Enter and confirm a new password of at least 12 characters.
+2. Enter and confirm a new password of at least 12 characters. The line under
+   the field says whether it is too easy to guess (refused), could be
+   stronger, or shows no common pattern. Four or more unrelated words work
+   well. The check knows English words only, so a Ukrainian phrase can pass
+   it and still be easy to guess.
 3. Choose **Change master password** and wait for the success result before
    closing the app.
 
@@ -309,7 +363,8 @@ keep the app open and make another backup soon.
 
 1. Unlock the primary vault and open **Security & Backup**.
 2. In **Duress access**, choose **Set up duress password**.
-3. Enter a distinct password of at least 12 characters in both fields.
+3. Enter a distinct password of at least 12 characters in both fields. It
+   must pass the same guessability check as the master password.
 4. Choose **Create decoy vault** and wait for local encryption to finish.
 5. Lock the app, then unlock with the duress password to inspect the generated
    credentials.
@@ -327,20 +382,26 @@ Password manager has local vaults, not an online account. In this feature,
 "logout" means choosing **Lock vault** while the duress vault is open.
 
 Before pairing, install a compatible receiver on a second device. It must
-generate and retain its own Curve25519 private key, expose the matching raw
-32-byte public key as Base64URL, have microphone permission, and remain awake,
+generate and retain its own X25519 private key, generate a random 32-byte
+pairing secret, show both the public key and the secret as one 64-byte
+Base64URL pairing code, have microphone permission, and remain awake,
 running, and actively listening. This repository does not include that
 receiver.
 
 1. Unlock the **primary** vault and open **Security & Backup**. The pairing
    controls are intentionally hidden inside the duress vault.
-2. Paste only the receiver's Base64URL public key into **Listener public key**.
-   Never paste a private, symmetric, vault, or master key.
-3. Choose **Pair receiver**. Password manager validates the 32-byte public key,
-   generates a fresh random 16-byte device ID, stores those two non-secret
-   values plus the enabled flag in Fyne preferences, and enables alerts.
+2. Type or paste the receiver's pairing code into **Pairing code**. Take it
+   from the receiver's own screen: the code is a secret, so do not send it
+   through chat, email, or a cloud clipboard. Never paste a private, vault, or
+   master key.
+3. Choose **Pair receiver**. Password manager checks the public key and the
+   secret, generates a fresh random 16-byte device ID, stores the pairing code,
+   the device ID, and the enabled flag in Fyne preferences, and enables
+   alerts. The entry is cleared and the code is not shown again.
 4. Use **Disable alerts** to retain the pairing without emitting. Re-enabling
-   reuses the validated pairing; re-pairing creates a new device ID.
+   reuses the validated pairing; re-pairing replaces the code and creates a new
+   device ID. A pairing made before PMA2 (a 43- or 44-character public key)
+   was removed on update; pair the receiver again with its new code.
 5. With the duress vault open, choose **Lock vault** to attempt one alert, or
    use an eligible application-close path. On Android, that means leaving the
    foreground while the duress vault is active and Android later delivering
@@ -361,10 +422,13 @@ a later close has no alert to attempt.
 The sound is audible and delivery is best effort. Mute, low volume, headphones
 or Bluetooth routing, distance, noise, microphone filtering, receiver
 permission or sleep state, force-kill, crash, power loss, and OS shutdown
-deadlines can prevent reception. Anonymous NaCl boxes protect confidentiality
-and ciphertext integrity for the private-key holder, but they do not
-authenticate the sending device. The listener must apply a timestamp window
-and deduplicate replayed `(device ID, event ID, kind)` tuples. See the
+deadlines can prevent reception. HPKE in PSK mode protects confidentiality and
+ciphertext integrity for a receiver that holds both the private key and the
+pairing secret, and a recording stays unreadable if only the public key is
+later broken. Anyone with the pairing code can still create an alert, and the
+receiver cannot tell which paired device sent it. The listener must apply a
+timestamp window and deduplicate replayed `(device ID, event ID, kind)`
+tuples. See the
 [exact protocol and receiver contract](ACOUSTIC_ALERT_PROTOCOL.md).
 
 ## Run an isolated QA launch

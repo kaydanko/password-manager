@@ -32,7 +32,9 @@ Windows source builds need a CGO-capable MinGW-w64 compiler on `PATH`.
    The Password manager window is the first visible result.
 
 2. Enter and confirm a master password of at least 12 characters, then choose
-   **Create encrypted vault**. Creation immediately persists an empty
+   **Create encrypted vault**. A password that matches common passwords,
+   English words, or keyboard runs is refused, and the line under the field
+   says so while you type. Creation immediately persists an empty
    encrypted `vault.pmv`; there is no account or recovery service.
 
 3. Choose **Add**, enter at least a title and password, then choose

@@ -21,9 +21,10 @@ func TestControllerForwardsOpaqueDuressAlertPreparation(t *testing.T) {
 	}
 	controller := NewController(service, &fakeGenerator{})
 	publicKey := bytes.Repeat([]byte{0x42}, 32)
+	secret := bytes.Repeat([]byte{0x33}, 32)
 	deviceID := bytes.Repeat([]byte{0x24}, 16)
 
-	records, err := controller.PrepareDuressAlert(publicKey, deviceID)
+	records, err := controller.PrepareDuressAlert(publicKey, secret, deviceID)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("PrepareDuressAlert error = %v, want %v", err, wantErr)
 	}
@@ -32,7 +33,8 @@ func TestControllerForwardsOpaqueDuressAlertPreparation(t *testing.T) {
 		t.Fatal("controller changed opaque records")
 	}
 	if !bytes.Equal(service.duressAlertKey, publicKey) ||
+		!bytes.Equal(service.duressAlertSecret, secret) ||
 		!bytes.Equal(service.duressAlertDevice, deviceID) {
-		t.Fatal("controller did not forward recipient key and device ID")
+		t.Fatal("controller did not forward recipient key, secret and device ID")
 	}
 }

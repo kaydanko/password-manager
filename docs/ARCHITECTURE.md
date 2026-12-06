@@ -19,9 +19,10 @@ or write vault files directly.
 | Application | `internal/application` | Vault lifecycle, validation, credential operations, JSON serialization, dirty-state rules, and password-change transactions |
 | Domain | `internal/domain` | Portable vault, credential, settings, and lifecycle data types |
 | Storage | `internal/storage` | PMV1 parsing/sealing session, safe filenames, revision CAS, root lock, backup, and atomic publication |
-| Cryptography | `internal/cryptography` | Argon2id parameter validation, XChaCha20-Poly1305 vault primitives, and anonymous NaCl-box encryption using Go cryptography packages |
+| Cryptography | `internal/cryptography` | Argon2id parameter validation, XChaCha20-Poly1305 vault primitives, and HPKE PSK-mode sealing for alert records (RFC 9180, via circl) using reviewed Go cryptography packages |
 | Platform adapters | `internal/platform/acousticalert`, `internal/platform/autolock`, `internal/platform/biometrics`, `internal/platform/clipboard`, `internal/platform/screenguard` | Opaque-record FSK audio, tokenized inactivity, OS user verification and protected key storage, conditional clipboard clearing, and capture exclusion |
 | Password generation | `internal/generator` | `crypto/rand`-backed password generation with validated options |
+| Password strength | `internal/passwordstrength` | zxcvbn guess estimate and the refuse/warn/accept verdict for new master and duress passwords; imports no other internal package |
 
 `internal` package visibility keeps these APIs inside the module. Tests use
 interfaces at the application, controller, timer, clipboard, and bootstrap
@@ -56,8 +57,10 @@ exists. It does not attempt to infer first-run state by decrypting a file.
 
 ## Create and unlock flow
 
-On create, the desktop controller enforces matching master passwords of at
-least 12 characters. The application service creates a version-1 empty vault,
+On create, the controller enforces matching master passwords of at least 12
+characters that `internal/passwordstrength` does not refuse; the form shows
+the same verdict under the field while the person types. The application
+service creates a version-1 empty vault,
 derives a key session, seals the JSON, and persists it before reporting the
 vault as unlocked.
 
@@ -105,16 +108,19 @@ vault.
 ## Acoustic duress-alert boundary
 
 The acoustic alert is configured only from the primary vault. Fyne preferences
-store a Base64URL 32-byte listener public key, a random 16-byte device ID, and
-an enabled flag. They never store the listener private key, a symmetric key,
-the vault key, the master password, or credential data. The settings card is
-absent from the duress session, although the internal exit path can read the
-already-validated non-secret pairing.
+store the pairing code (Base64URL of the listener's 32-byte public key and a
+32-byte pairing secret), a random 16-byte device ID, and an enabled flag. The
+pairing code is a secret in an unencrypted preferences file; they never store
+the listener private key, the vault key, the master password, or credential
+data. The settings card is absent from the duress session, although the
+internal exit path can read the already-validated pairing and wipes its copy
+after use.
 
 While the duress vault is actively unlocked, the application service can
-prepare exactly two fixed-length PMA1 records, `COMPROMISE` then `SOS`. Both
+prepare exactly two fixed-length PMA2 records, `COMPROMISE` then `SOS`. Both
 contain the same timestamp, event ID, and device ID, and each 42-byte plaintext
-is independently encrypted to a 90-byte anonymous NaCl box. The application
+is independently sealed with HPKE in PSK mode to a 90-byte value
+([ADR-0020](adr/0020-pma2-hpke-psk-duress-alert.md)). The application
 returns only opaque 97-byte wire records to presentation; the acoustic platform
 adapter knows nothing about vaults, sessions, keys, or record plaintext.
 

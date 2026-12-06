@@ -62,6 +62,12 @@ var layers = []layer{
 		allowed: nil,
 	},
 	{
+		prefix: "internal/passwordstrength",
+		rationale: "the password-strength policy is a pure function of the " +
+			"candidate password and the estimator's embedded dictionaries",
+		allowed: nil,
+	},
+	{
 		prefix: "internal/platform",
 		rationale: "platform adapters are leaves: they wrap OS capabilities " +
 			"and must not reach back into application logic",
@@ -97,6 +103,7 @@ var layers = []layer{
 			"internal/application",
 			"internal/domain",
 			"internal/generator",
+			"internal/passwordstrength",
 			"internal/platform",
 		},
 	},
@@ -515,6 +522,7 @@ func TestUnsafeIsAbsentFromSecurityCore(t *testing.T) {
 		"internal/cryptography",
 		"internal/storage",
 		"internal/generator",
+		"internal/passwordstrength",
 		"internal/application",
 		"internal/domain",
 	}

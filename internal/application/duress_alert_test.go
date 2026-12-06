@@ -2,18 +2,52 @@ package application
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/nacl/box"
-
 	"passwordmanager/internal/cryptography"
 	"passwordmanager/internal/domain"
 )
+
+// testAlertReceiver is what a paired receiver keeps: its X25519 key pair and
+// the pairing secret it handed to the sender together with the public key.
+type testAlertReceiver struct {
+	publicKey, privateKey, secret []byte
+}
+
+func newTestAlertReceiver(t *testing.T) testAlertReceiver {
+	t.Helper()
+	publicKey, privateKey, secret, err := cryptography.GenerateHPKEPSKReceiver()
+	if err != nil {
+		t.Fatalf("GenerateHPKEPSKReceiver: %v", err)
+	}
+	return testAlertReceiver{publicKey, privateKey, secret}
+}
+
+func (receiver testAlertReceiver) open(record []byte) ([]byte, error) {
+	sealed, err := parseDuressAlertWireRecord(record)
+	if err != nil {
+		return nil, err
+	}
+	return cryptography.OpenHPKEPSK(
+		sealed,
+		receiver.privateKey,
+		receiver.secret,
+		duressAlertHPKEPSKID,
+		duressAlertHPKEInfo,
+		record[:duressAlertWireHeaderLength],
+	)
+}
+
+func unlockedDuressService() *VaultService {
+	service := NewVaultService(nil)
+	service.state = domain.VaultUnlocked
+	service.duress = true
+	return service
+}
 
 func TestPrepareDuressAlertProducesOrderedOpaqueRecords(t *testing.T) {
 	t.Parallel()
@@ -31,12 +65,11 @@ func TestPrepareDuressAlertProducesOrderedOpaqueRecords(t *testing.T) {
 		Password: secretMarker,
 	}}}
 
-	publicKey, privateKey, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
+	receiver := newTestAlertReceiver(t)
 	deviceID := bytes.Repeat([]byte{0x5a}, DuressAlertDeviceIDLength)
-	records, err := service.PrepareDuressAlert(publicKey[:], deviceID)
+	records, err := service.PrepareDuressAlert(
+		receiver.publicKey, receiver.secret, deviceID,
+	)
 	if err != nil {
 		t.Fatalf("PrepareDuressAlert: %v", err)
 	}
@@ -47,8 +80,8 @@ func TestPrepareDuressAlertProducesOrderedOpaqueRecords(t *testing.T) {
 		t.Fatal("independently sealed records unexpectedly match")
 	}
 
-	compromise := openTestDuressAlert(t, records[0], publicKey, privateKey)
-	sos := openTestDuressAlert(t, records[1], publicKey, privateKey)
+	compromise := openTestDuressAlert(t, records[0], receiver)
+	sos := openTestDuressAlert(t, records[1], receiver)
 	if compromise.kind != DuressAlertKindCompromise ||
 		sos.kind != DuressAlertKindSOS {
 		t.Fatalf("record order = %d, %d; want COMPROMISE, SOS", compromise.kind, sos.kind)
@@ -67,29 +100,64 @@ func TestPrepareDuressAlertProducesOrderedOpaqueRecords(t *testing.T) {
 		!bytes.Equal(sos.deviceID[:], deviceID) {
 		t.Fatal("record device ID does not match the caller-supplied ID")
 	}
+	// PMA2 keeps PMA1's airtime: the HPKE overhead equals the anonymous box's.
+	if DuressAlertMaxRecordLength != 97 {
+		t.Fatalf("record length = %d, want 97", DuressAlertMaxRecordLength)
+	}
 	for index, record := range records {
 		if len(record) != DuressAlertMaxRecordLength {
 			t.Fatalf("record %d length = %d, want %d", index, len(record), DuressAlertMaxRecordLength)
 		}
-		if bytes.Contains(record, []byte(secretMarker)) {
-			t.Fatalf("record %d exposed vault or credential data", index)
+		if string(record[:4]) != "PMA2" || record[4] != 2 {
+			t.Fatalf("record %d header = %q %d, want PMA2 version 2", index, record[:4], record[4])
+		}
+		for _, secret := range [][]byte{[]byte(secretMarker), receiver.secret} {
+			if bytes.Contains(record, secret) {
+				t.Fatalf("record %d exposed vault data or the pairing secret", index)
+			}
+		}
+	}
+}
+
+// TestDuressAlertNeedsThePairingSecret is the quantum property in practice:
+// someone who recovers the receiver's X25519 private key from a recording
+// still cannot read the record without the pairing secret.
+func TestDuressAlertNeedsThePairingSecret(t *testing.T) {
+	t.Parallel()
+	receiver := newTestAlertReceiver(t)
+	other := newTestAlertReceiver(t)
+	records, err := unlockedDuressService().PrepareDuressAlert(
+		receiver.publicKey,
+		receiver.secret,
+		make([]byte, DuressAlertDeviceIDLength),
+	)
+	if err != nil {
+		t.Fatalf("PrepareDuressAlert: %v", err)
+	}
+
+	keyOnly := testAlertReceiver{receiver.publicKey, receiver.privateKey, other.secret}
+	secretOnly := testAlertReceiver{receiver.publicKey, other.privateKey, receiver.secret}
+	for name, attacker := range map[string]testAlertReceiver{
+		"private key without the secret": keyOnly,
+		"secret without the private key": secretOnly,
+	} {
+		if _, err := attacker.open(records[0]); !errors.Is(
+			err, cryptography.ErrHPKEAuthentication,
+		) {
+			t.Fatalf("%s opened the record: %v", name, err)
 		}
 	}
 }
 
 func TestPrepareDuressAlertRefusesPrimaryAndLockedServices(t *testing.T) {
 	t.Parallel()
-	publicKey, _, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
+	receiver := newTestAlertReceiver(t)
 	deviceID := make([]byte, DuressAlertDeviceIDLength)
 
 	primary := NewVaultService(nil)
 	primary.state = domain.VaultUnlocked
 	if _, err := primary.PrepareDuressAlert(
-		publicKey[:],
-		deviceID,
+		receiver.publicKey, receiver.secret, deviceID,
 	); !errors.Is(err, ErrDuressAlertUnavailable) {
 		t.Fatalf("primary service error = %v, want unavailable", err)
 	}
@@ -97,8 +165,7 @@ func TestPrepareDuressAlertRefusesPrimaryAndLockedServices(t *testing.T) {
 	locked := NewVaultService(nil)
 	locked.duress = true
 	if _, err := locked.PrepareDuressAlert(
-		publicKey[:],
-		deviceID,
+		receiver.publicKey, receiver.secret, deviceID,
 	); !errors.Is(err, ErrDuressAlertUnavailable) {
 		t.Fatalf("locked service error = %v, want unavailable", err)
 	}
@@ -106,23 +173,35 @@ func TestPrepareDuressAlertRefusesPrimaryAndLockedServices(t *testing.T) {
 
 func TestPrepareDuressAlertValidatesInputsWithSecretFreeErrors(t *testing.T) {
 	t.Parallel()
-	service := NewVaultService(nil)
-	service.state = domain.VaultUnlocked
-	service.duress = true
+	service := unlockedDuressService()
 	service.name = "sensitive-vault-name"
-	publicKey, _, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
+	receiver := newTestAlertReceiver(t)
+	deviceID := make([]byte, DuressAlertDeviceIDLength)
 
 	if _, err := service.PrepareDuressAlert(
-		publicKey[:len(publicKey)-1],
-		make([]byte, DuressAlertDeviceIDLength),
+		receiver.publicKey[:len(receiver.publicKey)-1], receiver.secret, deviceID,
 	); !errors.Is(err, ErrInvalidDuressAlertRecipient) {
 		t.Fatalf("invalid recipient error = %v", err)
 	}
-	_, err = service.PrepareDuressAlert(
-		publicKey[:],
+	if _, err := service.PrepareDuressAlert(
+		make([]byte, DuressAlertRecipientPublicKeyLength), receiver.secret, deviceID,
+	); !errors.Is(err, ErrInvalidDuressAlertRecipient) {
+		t.Fatalf("low-order recipient error = %v", err)
+	}
+	for name, secret := range map[string][]byte{
+		"missing":  nil,
+		"short":    receiver.secret[:31],
+		"all zero": make([]byte, DuressAlertPairingSecretLength),
+	} {
+		if _, err := service.PrepareDuressAlert(
+			receiver.publicKey, secret, deviceID,
+		); !errors.Is(err, ErrInvalidDuressAlertPairingSecret) {
+			t.Fatalf("%s secret error = %v", name, err)
+		}
+	}
+	_, err := service.PrepareDuressAlert(
+		receiver.publicKey,
+		receiver.secret,
 		[]byte("device-id-secret!!"),
 	)
 	if !errors.Is(err, ErrInvalidDuressAlertDeviceID) {
@@ -136,48 +215,47 @@ func TestPrepareDuressAlertValidatesInputsWithSecretFreeErrors(t *testing.T) {
 
 func TestDuressAlertRejectsWrongKeyTamperingAndMalformedRecords(t *testing.T) {
 	t.Parallel()
-	service := NewVaultService(nil)
-	service.state = domain.VaultUnlocked
-	service.duress = true
-	publicKey, privateKey, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
-	wrongPublic, wrongPrivate, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey(wrong): %v", err)
-	}
-	records, err := service.PrepareDuressAlert(
-		publicKey[:],
+	receiver := newTestAlertReceiver(t)
+	wrong := newTestAlertReceiver(t)
+	records, err := unlockedDuressService().PrepareDuressAlert(
+		receiver.publicKey,
+		receiver.secret,
 		make([]byte, DuressAlertDeviceIDLength),
 	)
 	if err != nil {
 		t.Fatalf("PrepareDuressAlert: %v", err)
 	}
-	sealed, err := parseDuressAlertWireRecord(records[0])
-	if err != nil {
-		t.Fatalf("parse record: %v", err)
-	}
-	if _, err := cryptography.OpenAnonymous(
-		sealed,
-		wrongPublic[:],
-		wrongPrivate[:],
-	); !errors.Is(err, cryptography.ErrAnonymousBoxAuthentication) {
+	if _, err := wrong.open(records[0]); !errors.Is(
+		err, cryptography.ErrHPKEAuthentication,
+	) {
 		t.Fatalf("wrong receiver error = %v, want authentication failure", err)
 	}
 
 	mutated := append([]byte(nil), records[0]...)
 	mutated[len(mutated)-1] ^= 0x80
-	mutatedSealed, err := parseDuressAlertWireRecord(mutated)
-	if err != nil {
-		t.Fatalf("parse mutated record: %v", err)
-	}
-	if _, err := cryptography.OpenAnonymous(
-		mutatedSealed,
-		publicKey[:],
-		privateKey[:],
-	); !errors.Is(err, cryptography.ErrAnonymousBoxAuthentication) {
+	if _, err := receiver.open(mutated); !errors.Is(
+		err, cryptography.ErrHPKEAuthentication,
+	) {
 		t.Fatalf("mutated record error = %v, want authentication failure", err)
+	}
+
+	// The header is authenticated: a record relabelled with another header
+	// fails the tag even though the sealed bytes are untouched.
+	sealed, err := parseDuressAlertWireRecord(records[0])
+	if err != nil {
+		t.Fatalf("parse record: %v", err)
+	}
+	relabelled := append([]byte(nil), records[0][:duressAlertWireHeaderLength]...)
+	relabelled[3] = '1'
+	if _, err := cryptography.OpenHPKEPSK(
+		sealed,
+		receiver.privateKey,
+		receiver.secret,
+		duressAlertHPKEPSKID,
+		duressAlertHPKEInfo,
+		relabelled,
+	); !errors.Is(err, cryptography.ErrHPKEAuthentication) {
+		t.Fatalf("relabelled header error = %v, want authentication failure", err)
 	}
 
 	tests := []struct {
@@ -188,7 +266,8 @@ func TestDuressAlertRejectsWrongKeyTamperingAndMalformedRecords(t *testing.T) {
 		{name: "truncated", record: records[0][:len(records[0])-1], want: ErrInvalidDuressAlertRecord},
 		{name: "oversize", record: append(append([]byte(nil), records[0]...), 0), want: ErrInvalidDuressAlertRecord},
 		{name: "bad magic", record: replaceAlertByte(records[0], 0, 'X'), want: ErrInvalidDuressAlertRecord},
-		{name: "bad wire version", record: replaceAlertByte(records[0], 4, 2), want: ErrUnsupportedDuressAlertVersion},
+		{name: "PMA1 magic", record: replaceAlertByte(records[0], 3, '1'), want: ErrInvalidDuressAlertRecord},
+		{name: "bad wire version", record: replaceAlertByte(records[0], 4, 1), want: ErrUnsupportedDuressAlertVersion},
 		{name: "bad sealed length", record: replaceAlertByte(records[0], 6, 1), want: ErrInvalidDuressAlertRecord},
 	}
 	for _, test := range tests {
@@ -201,11 +280,11 @@ func TestDuressAlertRejectsWrongKeyTamperingAndMalformedRecords(t *testing.T) {
 		})
 	}
 
-	plaintext, err := cryptography.OpenAnonymous(sealed, publicKey[:], privateKey[:])
+	plaintext, err := receiver.open(records[0])
 	if err != nil {
 		t.Fatalf("open valid record: %v", err)
 	}
-	plaintext[0] = 2
+	plaintext[0] = 1
 	if _, err := decodeDuressAlertPlaintext(plaintext); !errors.Is(
 		err,
 		ErrUnsupportedDuressAlertVersion,
@@ -214,10 +293,28 @@ func TestDuressAlertRejectsWrongKeyTamperingAndMalformedRecords(t *testing.T) {
 	}
 }
 
+func TestValidateDuressAlertPairingSeparatesKeyAndSecretErrors(t *testing.T) {
+	t.Parallel()
+	receiver := newTestAlertReceiver(t)
+	if err := ValidateDuressAlertPairing(receiver.publicKey, receiver.secret); err != nil {
+		t.Fatalf("valid pairing: %v", err)
+	}
+	if err := ValidateDuressAlertPairing(
+		receiver.publicKey[:16], receiver.secret,
+	); !errors.Is(err, ErrInvalidDuressAlertRecipient) {
+		t.Fatalf("bad key error = %v", err)
+	}
+	if err := ValidateDuressAlertPairing(
+		receiver.publicKey, receiver.secret[:16],
+	); !errors.Is(err, ErrInvalidDuressAlertPairingSecret) {
+		t.Fatalf("bad secret error = %v", err)
+	}
+}
+
 func openTestDuressAlert(
 	t *testing.T,
 	record []byte,
-	publicKey, privateKey *[32]byte,
+	receiver testAlertReceiver,
 ) decodedDuressAlert {
 	t.Helper()
 	sealed, err := parseDuressAlertWireRecord(record)
@@ -227,13 +324,9 @@ func openTestDuressAlert(
 	if got := int(binary.BigEndian.Uint16(record[5:7])); got != len(sealed) {
 		t.Fatalf("sealed length = %d, want %d", got, len(sealed))
 	}
-	plaintext, err := cryptography.OpenAnonymous(
-		sealed,
-		publicKey[:],
-		privateKey[:],
-	)
+	plaintext, err := receiver.open(record)
 	if err != nil {
-		t.Fatalf("OpenAnonymous: %v", err)
+		t.Fatalf("open record: %v", err)
 	}
 	defer wipe(plaintext)
 	decoded, err := decodeDuressAlertPlaintext(plaintext)

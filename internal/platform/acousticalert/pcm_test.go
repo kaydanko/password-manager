@@ -101,7 +101,7 @@ func TestGeneratePCMDeterministicVector(t *testing.T) {
 		t.Fatalf("GeneratePCM: %v", err)
 	}
 	digest := sha256.Sum256(pcm)
-	const wantHex = "81f1ae2333264401e6ec0836d6165101a36b3c127af93b3ef7d9d7759a2d0891"
+	const wantHex = "8fbf2c897a27f74e2ab4205a9cf889797ef199e9ae4de894e34e7b074550303f"
 	if got := hex.EncodeToString(digest[:]); got != wantHex {
 		t.Fatalf("PCM SHA-256 = %s, want %s", got, wantHex)
 	}

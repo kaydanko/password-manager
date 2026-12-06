@@ -36,8 +36,10 @@ func (application *Application) prepareDuressAlert() appservice.DuressAlertRecor
 	if !ok {
 		return nil
 	}
+	defer config.wipe()
 	records, err := application.controller.PrepareDuressAlert(
 		config.ListenerPublicKey[:],
+		config.PairingSecret[:],
 		config.DeviceID[:],
 	)
 	if err != nil || len(records) != 2 {

@@ -59,7 +59,8 @@ func TestFrameBitsRejectsMalformedRecords(t *testing.T) {
 		{name: "short", record: valid[:len(valid)-1], want: ErrInvalidRecord},
 		{name: "oversize", record: append(append([]byte(nil), valid...), 0), want: ErrInvalidRecord},
 		{name: "magic", record: replaceTestByte(valid, 0, 'X'), want: ErrInvalidRecord},
-		{name: "version", record: replaceTestByte(valid, 4, 2), want: ErrInvalidRecordVersion},
+		{name: "PMA1 magic", record: replaceTestByte(valid, 3, '1'), want: ErrInvalidRecord},
+		{name: "version", record: replaceTestByte(valid, 4, 1), want: ErrInvalidRecordVersion},
 		{name: "sealed length", record: replaceTestByte(valid, 6, 89), want: ErrInvalidRecord},
 	}
 	for _, test := range tests {
@@ -75,6 +76,7 @@ func TestFrameBitsRejectsMalformedRecords(t *testing.T) {
 
 func FuzzFrameBits(f *testing.F) {
 	f.Add(testRecord(0x42))
+	f.Add([]byte("PMA2"))
 	f.Add([]byte("PMA1"))
 	f.Fuzz(func(t *testing.T, record []byte) {
 		bits, err := FrameBits(record)
@@ -94,7 +96,7 @@ func FuzzFrameBits(f *testing.F) {
 
 func testRecord(seed byte) []byte {
 	record := make([]byte, RecordLength)
-	copy(record, "PMA1")
+	copy(record, "PMA2")
 	record[4] = wireVersion
 	record[5] = 0
 	record[6] = sealedRecordLength

@@ -76,12 +76,21 @@ func (*bootstrapDuressService) State() domain.VaultState {
 	return domain.VaultUnlocked
 }
 
+// testAlertPairingCode is a receiver pairing code: a valid X25519 public key
+// followed by a 32-byte pairing secret.
+func testAlertPairingCode() string {
+	return base64.RawURLEncoding.EncodeToString(append(
+		bytes.Repeat([]byte{0x31}, 32),
+		bytes.Repeat([]byte{0x37}, 32)...,
+	))
+}
+
 func (service *bootstrapDuressService) IsDuressSession() bool {
 	return service.duress.Load()
 }
 
 func (service *bootstrapDuressService) PrepareDuressAlert(
-	_, _ []byte,
+	_, _, _ []byte,
 ) (application.DuressAlertRecords, error) {
 	return service.records, nil
 }
@@ -254,10 +263,8 @@ func TestMobileDuressAlertWaitsForStopAndCancelsOnReturn(t *testing.T) {
 				true,
 			)
 			preferences.SetString(
-				"security.duress_acoustic_alert.public_key",
-				base64.RawURLEncoding.EncodeToString(
-					bytes.Repeat([]byte{0x31}, 32),
-				),
+				"security.duress_acoustic_alert.pairing_code",
+				testAlertPairingCode(),
 			)
 			preferences.SetString(
 				"security.duress_acoustic_alert.device_id",
@@ -339,8 +346,8 @@ func TestRunWithOptionsStoppedDuressAlertFinishesBeforeStoreClose(
 	preferences := fyneApp.Preferences()
 	preferences.SetBool("security.duress_acoustic_alert.enabled", true)
 	preferences.SetString(
-		"security.duress_acoustic_alert.public_key",
-		base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x31}, 32)),
+		"security.duress_acoustic_alert.pairing_code",
+		testAlertPairingCode(),
 	)
 	preferences.SetString(
 		"security.duress_acoustic_alert.device_id",

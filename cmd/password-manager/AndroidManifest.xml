@@ -16,10 +16,14 @@
 		The pinned Fyne packager cannot compile a dataExtractionRules resource.
 		Both backup switches it does support are disabled and are verified in the
 		packaged binary by build/android/package.sh.
+
+		Not debuggable: a debuggable app lets anyone with adb run code inside it
+		and read its files through run-as. The APK is signed with the release
+		key, and build/android/package.sh refuses a debuggable one.
 	-->
 	<application
 		android:allowBackup="false"
-		android:debuggable="true"
+		android:debuggable="false"
 		android:fullBackupContent="false"
 		android:icon="@mipmap/ic_launcher"
 		android:label="Password manager"

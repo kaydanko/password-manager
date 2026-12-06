@@ -4,6 +4,8 @@ go 1.26.5
 
 require (
 	fyne.io/fyne/v2 v2.8.0
+	github.com/ccojocar/zxcvbn-go v1.0.4
+	github.com/cloudflare/circl v1.6.1
 	github.com/ebitengine/oto/v3 v3.4.0
 	golang.org/x/crypto v0.54.0
 	golang.org/x/sys v0.47.0

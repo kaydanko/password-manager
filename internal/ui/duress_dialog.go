@@ -43,6 +43,8 @@ func (application *Application) showDuressSetup() {
 	confirm := widget.NewPasswordEntry()
 	confirm.SetPlaceHolder("Repeat duress password")
 	status := inlineErrorLabel("")
+	strength := newStrengthHint(dialogStrengthHintWidth)
+	strength.watch(password)
 	create := widget.NewButtonWithIcon(
 		"Create decoy vault",
 		theme.ConfirmIcon(),
@@ -113,10 +115,12 @@ func (application *Application) showDuressSetup() {
 				"different from your primary master password.",
 		),
 		password,
+		strength.label,
 		confirm,
 		status,
 		create,
 	)
+	strength.bind(content)
 	setupDialog = dialog.NewCustom(
 		"",
 		"Cancel",

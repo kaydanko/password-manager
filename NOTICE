@@ -22,13 +22,15 @@ Third-party dependencies
 This product depends on software from the following projects. Each remains
 under its own license; see the module's own LICENSE file for the full text.
 
-  fyne.io/fyne/v2            BSD-3-Clause   User interface toolkit
-  fyne.io/systray            Apache-2.0     Tray support (indirect)
-  golang.org/x/crypto        BSD-3-Clause   Argon2id, XChaCha20-Poly1305
-  golang.org/x/sys           BSD-3-Clause   Platform system calls
-  golang.org/x/image         BSD-3-Clause   Image decoding (indirect)
-  golang.org/x/net           BSD-3-Clause   Networking primitives (indirect)
-  golang.org/x/text          BSD-3-Clause   Text processing (indirect)
+  fyne.io/fyne/v2                 BSD-3-Clause   User interface toolkit
+  fyne.io/systray                 Apache-2.0     Tray support (indirect)
+  github.com/cloudflare/circl     BSD-3-Clause   HPKE for acoustic alert records
+  github.com/ccojocar/zxcvbn-go   MIT            Password guessability estimate
+  golang.org/x/crypto             BSD-3-Clause   Argon2id, XChaCha20-Poly1305
+  golang.org/x/sys                BSD-3-Clause   Platform system calls
+  golang.org/x/image              BSD-3-Clause   Image decoding (indirect)
+  golang.org/x/net                BSD-3-Clause   Networking primitives (indirect)
+  golang.org/x/text               BSD-3-Clause   Text processing (indirect)
 
 The complete, authoritative dependency set with versions and checksums is
 recorded in go.mod and go.sum. A machine-readable software bill of materials

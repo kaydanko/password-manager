@@ -4,7 +4,10 @@
 
 Accepted. The biometric part is superseded by
 [ADR-0018](0018-android-biometric-bridge.md): from 0.2.0 Android 11+ has
-biometric unlock and the APK declares `USE_BIOMETRIC`.
+biometric unlock and the APK declares `USE_BIOMETRIC`. The debug signing and
+`debuggable` artifact are superseded by
+[ADR-0019](0019-android-release-key-rotation.md): the APK is signed with a
+release key rotated from gomobile's debug key and is not debuggable.
 
 ## Context
 

@@ -1,15 +1,21 @@
 # Security policy
 
 Password manager v0.2 is a local-first desktop application with an Android
-arm64 debug build. Its PMV1 vault uses Argon2id v1.3 and
+arm64 build. Its PMV1 vault uses Argon2id v1.3 and
 XChaCha20-Poly1305, but the project has not received an independent
 professional security audit. Do not treat it as audited software for
-high-value or regulated secrets.
+high-value or regulated secrets. How the vault and the acoustic alert fare
+against quantum computers and model-assisted password guessing is in
+[the security reference](docs/SECURITY.md#quantum-computers-and-ai-assisted-guessing).
 
-The Android APK is debug-signed and has `android:debuggable="true"`. Its only
+The Android APK is signed with the project's release key, rotated from the
+public gomobile debug key that signed 0.1.0 and 0.2.0, and is not debuggable.
+On Android 5.0 to 8.1 the rotation does not apply, so an APK signed with the
+gomobile key can still replace the app there
+([ADR-0019](docs/adr/0019-android-release-key-rotation.md)). Its only
 Android permission is `USE_BIOMETRIC`; it has no network permission and
-disables the manifest backup mechanisms supported by the pinned packager, but
-it is a development artifact rather than a Play or production release.
+disables the manifest backup mechanisms supported by the pinned packager. It
+is not a Play release.
 Optional biometric unlock on Android 11+ stores only the derived vault key,
 sealed by an Android Keystore key that requires a strong biometric check per
 use and is invalidated when enrolled biometrics change. `FLAG_SECURE`

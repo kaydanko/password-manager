@@ -21,6 +21,7 @@ var errSave = errors.New("save failed")
 
 type fakeService struct {
 	createdPassword    []byte
+	changeCalls        int
 	openedPassword     []byte
 	openErr            error
 	credentials        []domain.Credential
@@ -40,6 +41,7 @@ type fakeService struct {
 	duressAlertRecords application.DuressAlertRecords
 	duressAlertErr     error
 	duressAlertKey     []byte
+	duressAlertSecret  []byte
 	duressAlertDevice  []byte
 	onLock             func()
 	lockErr            error
@@ -115,12 +117,13 @@ func (service *fakeService) IsDuressSession() bool {
 }
 
 func (service *fakeService) PrepareDuressAlert(
-	recipientPublicKey, deviceID []byte,
+	recipientPublicKey, pairingSecret, deviceID []byte,
 ) (application.DuressAlertRecords, error) {
 	if service.onPrepareAlert != nil {
 		service.onPrepareAlert()
 	}
 	service.duressAlertKey = append([]byte(nil), recipientPublicKey...)
+	service.duressAlertSecret = append([]byte(nil), pairingSecret...)
 	service.duressAlertDevice = append([]byte(nil), deviceID...)
 	return service.duressAlertRecords, service.duressAlertErr
 }
@@ -143,6 +146,7 @@ func (service *fakeService) RestoreSnapshot(snapshot domain.Vault) error {
 }
 
 func (service *fakeService) ChangeMasterPassword([]byte) error {
+	service.changeCalls++
 	return nil
 }
 
@@ -325,6 +329,24 @@ func TestControllerValidatesMasterPasswordBeforeService(t *testing.T) {
 	if !errors.Is(err, ErrPasswordTooShort) {
 		t.Fatalf("short CreateVault error = %v", err)
 	}
+
+	// Long enough, but a dictionary phrase guessing tools try early.
+	for _, password := range []string{
+		"password1234", "qwertyuiopas", "long enough password",
+	} {
+		err = controller.CreateVault(password, password)
+		if !errors.Is(err, ErrPasswordTooGuessable) {
+			t.Fatalf("CreateVault(%q) error = %v, want too guessable", password, err)
+		}
+		if err := controller.ChangeMasterPassword(password, password); !errors.Is(
+			err, ErrPasswordTooGuessable,
+		) {
+			t.Fatalf("ChangeMasterPassword(%q) error = %v, want too guessable", password, err)
+		}
+	}
+	if service.createdPassword != nil || service.changeCalls != 0 {
+		t.Fatal("service called with a guessable master password")
+	}
 }
 
 func TestControllerMeasuresMasterPasswordInCharactersNotBytes(t *testing.T) {
@@ -334,7 +356,7 @@ func TestControllerMeasuresMasterPasswordInCharactersNotBytes(t *testing.T) {
 		wantShort bool
 	}{
 		{name: "eleven ASCII", password: "abcdefghijk", wantShort: true},
-		{name: "twelve ASCII", password: "abcdefghijkl"},
+		{name: "twelve ASCII", password: "q7Lm-x2Vr9Tz"},
 		{
 			// 11 characters, 22 UTF-8 bytes: a byte count would accept it.
 			name:      "eleven Cyrillic",
@@ -701,8 +723,8 @@ func TestBackgroundInvalidatesCreateAndRendersUnlockOnReturn(
 	started := shell.startJob(
 		func() error {
 			return shell.controller.CreateVault(
-				"long enough password",
-				"long enough password",
+				"lantern-quarry-velvet",
+				"lantern-quarry-velvet",
 			)
 		},
 		func(error) {
@@ -749,8 +771,8 @@ func TestBackgroundInvalidatesChangeMasterCompletion(t *testing.T) {
 	started := shell.startJob(
 		func() error {
 			return shell.controller.ChangeMasterPassword(
-				"new long password",
-				"new long password",
+				"harbor-fennel-quartz-kiln",
+				"harbor-fennel-quartz-kiln",
 			)
 		},
 		func(error) { completed.Store(true) },
