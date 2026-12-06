@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"sync"
 	"time"
-
-	"fyne.io/fyne/v2"
 )
 
 // SecretClipboard is the interface used by the UI.
@@ -47,19 +45,13 @@ type Adapter struct {
 
 var _ SecretClipboard = (*Adapter)(nil)
 
-// NewFyneAdapter creates an adapter for Fyne's application clipboard.
-func NewFyneAdapter(backend fyne.Clipboard) *Adapter {
-	return NewAdapter(
-		backend,
-		func(delay time.Duration, callback func()) Timer {
-			return time.AfterFunc(delay, callback)
-		},
-		fyne.Do,
-	)
-}
-
 // NewAdapter creates a clipboard adapter with injectable timing and dispatch.
-// It is exported to support deterministic platform tests.
+//
+// This package intentionally knows nothing about the UI toolkit: Backend is
+// satisfied structurally by fyne.Clipboard, and the toolkit-specific wiring
+// lives in the composition root. That keeps the timing and
+// clear-only-what-we-wrote logic reusable behind any interface, and is
+// enforced by TestUIFrameworkIsConfinedToPresentation in tests/.
 func NewAdapter(
 	backend Backend,
 	after AfterFunc,

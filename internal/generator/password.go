@@ -18,8 +18,12 @@ const (
 )
 
 var (
-	ErrInvalidLength     = errors.New("password length must be between 1 and 4096")
-	ErrNoCharacterClass  = errors.New("at least one character class must be enabled")
+	// ErrInvalidLength means the requested length was outside 1..4096.
+	ErrInvalidLength = errors.New("password length must be between 1 and 4096")
+	// ErrNoCharacterClass means every character class was disabled.
+	ErrNoCharacterClass = errors.New("at least one character class must be enabled")
+	// ErrInsufficientSpace means RequireEachClass was set but the requested
+	// length cannot hold one character from every enabled class.
 	ErrInsufficientSpace = errors.New("password length is smaller than the number of required character classes")
 )
 
@@ -91,12 +95,14 @@ func (g *Generator) Generate(options PasswordOptions) (string, error) {
 	return string(password), nil
 }
 
-func characterSets(options PasswordOptions) ([]string, string, error) {
+func characterSets(
+	options PasswordOptions,
+) (classes []string, alphabet string, err error) {
 	if options.Length < 1 || options.Length > MaxPasswordLength {
 		return nil, "", ErrInvalidLength
 	}
 
-	classes := make([]string, 0, 4)
+	classes = make([]string, 0, 4)
 	if options.Lowercase {
 		classes = append(classes, Lowercase)
 	}
@@ -117,16 +123,16 @@ func characterSets(options PasswordOptions) ([]string, string, error) {
 		return nil, "", ErrInsufficientSpace
 	}
 
-	var alphabet strings.Builder
+	var combined strings.Builder
 	for i, class := range classes {
 		if options.ExcludeAmbiguous {
 			class = withoutAmbiguous(class)
 			classes[i] = class
 		}
-		alphabet.WriteString(class)
+		combined.WriteString(class)
 	}
 
-	return classes, alphabet.String(), nil
+	return classes, combined.String(), nil
 }
 
 func randomCharacter(source io.Reader, alphabet string) (byte, error) {

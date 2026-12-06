@@ -20,12 +20,31 @@ import (
 var errSave = errors.New("save failed")
 
 type fakeService struct {
-	createdPassword []byte
-	openedPassword  []byte
-	credentials     []domain.Credential
-	saveErr         error
-	saveCalls       int
-	dirty           bool
+	createdPassword    []byte
+	openedPassword     []byte
+	openErr            error
+	credentials        []domain.Credential
+	saveErr            error
+	saveCalls          int
+	dirty              bool
+	vaultKey           []byte
+	unlockedByKey      bool
+	openWithKeyErr     error
+	exportKeyErr       error
+	resetCalls         int
+	resetErr           error
+	duressPassword     []byte
+	duressSeed         []domain.Credential
+	duressErr          error
+	duressSession      bool
+	duressAlertRecords application.DuressAlertRecords
+	duressAlertErr     error
+	duressAlertKey     []byte
+	duressAlertDevice  []byte
+	onLock             func()
+	lockErr            error
+	onDiscardAndLock   func()
+	onPrepareAlert     func()
 }
 
 func (service *fakeService) Create(_ string, password []byte) error {
@@ -33,20 +52,54 @@ func (service *fakeService) Create(_ string, password []byte) error {
 	return nil
 }
 
-func (service *fakeService) Open(_ string, password []byte) error {
-	service.openedPassword = append([]byte(nil), password...)
+func (service *fakeService) Reset(_ string, password []byte) error {
+	if service.resetErr != nil {
+		return service.resetErr
+	}
+	service.resetCalls++
+	service.credentials = nil
+	service.createdPassword = append([]byte(nil), password...)
 	return nil
 }
 
+func (service *fakeService) Open(_ string, password []byte) error {
+	service.openedPassword = append([]byte(nil), password...)
+	return service.openErr
+}
+
+func (service *fakeService) OpenWithVaultKey(_ string, key []byte) error {
+	service.openedPassword = append([]byte(nil), key...)
+	service.unlockedByKey = true
+	return service.openWithKeyErr
+}
+
+func (service *fakeService) ExportVaultKey() ([]byte, error) {
+	if service.exportKeyErr != nil {
+		return nil, service.exportKeyErr
+	}
+	return append([]byte(nil), service.vaultKey...), nil
+}
+
 func (service *fakeService) Lock() error {
+	if service.onLock != nil {
+		service.onLock()
+	}
+	if service.lockErr != nil {
+		return service.lockErr
+	}
 	if service.dirty {
 		return application.ErrUnsavedChanges
 	}
+	service.duressSession = false
 	return nil
 }
 
 func (service *fakeService) DiscardAndLock() {
+	if service.onDiscardAndLock != nil {
+		service.onDiscardAndLock()
+	}
 	service.dirty = false
+	service.duressSession = false
 }
 
 func (service *fakeService) IsDirty() bool {
@@ -55,6 +108,21 @@ func (service *fakeService) IsDirty() bool {
 
 func (service *fakeService) State() domain.VaultState {
 	return domain.VaultUnlocked
+}
+
+func (service *fakeService) IsDuressSession() bool {
+	return service.duressSession
+}
+
+func (service *fakeService) PrepareDuressAlert(
+	recipientPublicKey, deviceID []byte,
+) (application.DuressAlertRecords, error) {
+	if service.onPrepareAlert != nil {
+		service.onPrepareAlert()
+	}
+	service.duressAlertKey = append([]byte(nil), recipientPublicKey...)
+	service.duressAlertDevice = append([]byte(nil), deviceID...)
+	return service.duressAlertRecords, service.duressAlertErr
 }
 
 func (service *fakeService) Save() error {
@@ -76,6 +144,15 @@ func (service *fakeService) RestoreSnapshot(snapshot domain.Vault) error {
 
 func (service *fakeService) ChangeMasterPassword([]byte) error {
 	return nil
+}
+
+func (service *fakeService) ConfigureDuressVault(
+	password []byte,
+	credentials []domain.Credential,
+) error {
+	service.duressPassword = append([]byte(nil), password...)
+	service.duressSeed = append([]domain.Credential(nil), credentials...)
+	return service.duressErr
 }
 
 func (service *fakeService) AddCredential(
@@ -118,9 +195,9 @@ func (service *fakeService) Search(
 	query string,
 ) ([]domain.Credential, error) {
 	var found []domain.Credential
-	for _, credential := range service.credentials {
-		if credential.Title == query {
-			found = append(found, credential)
+	for index := range service.credentials {
+		if service.credentials[index].Title == query {
+			found = append(found, service.credentials[index])
 		}
 	}
 	return found, nil
@@ -166,8 +243,8 @@ func (clipboard *recordingClipboard) WriteSecret(
 	value string,
 	_ time.Duration,
 ) {
-	copy := value
-	clipboard.content.Store(&copy)
+	stored := value
+	clipboard.content.Store(&stored)
 }
 
 func (clipboard *recordingClipboard) Clear() {
@@ -247,6 +324,51 @@ func TestControllerValidatesMasterPasswordBeforeService(t *testing.T) {
 	err = controller.CreateVault("short", "short")
 	if !errors.Is(err, ErrPasswordTooShort) {
 		t.Fatalf("short CreateVault error = %v", err)
+	}
+}
+
+func TestControllerMeasuresMasterPasswordInCharactersNotBytes(t *testing.T) {
+	testCases := []struct {
+		name      string
+		password  string
+		wantShort bool
+	}{
+		{name: "eleven ASCII", password: "abcdefghijk", wantShort: true},
+		{name: "twelve ASCII", password: "abcdefghijkl"},
+		{
+			// 11 characters, 22 UTF-8 bytes: a byte count would accept it.
+			name:      "eleven Cyrillic",
+			password:  "паролькорот",
+			wantShort: true,
+		},
+		{name: "twelve Cyrillic", password: "паролькоротк"},
+		{
+			// 3 characters, 12 UTF-8 bytes.
+			name:      "three emoji",
+			password:  "🔐🔑🗝",
+			wantShort: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			service := &fakeService{}
+			controller := NewController(service, &fakeGenerator{})
+			err := controller.CreateVault(testCase.password, testCase.password)
+			if testCase.wantShort {
+				if !errors.Is(err, ErrPasswordTooShort) {
+					t.Fatalf("CreateVault(%q) error = %v, want ErrPasswordTooShort",
+						testCase.password, err)
+				}
+				if service.createdPassword != nil {
+					t.Fatal("service called with a too-short master password")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateVault(%q) = %v, want nil", testCase.password, err)
+			}
+		})
 	}
 }
 
@@ -548,7 +670,6 @@ func TestBackgroundInvalidatesUnlockCompletion(t *testing.T) {
 			shell.showMain()
 		},
 		nil,
-		true,
 	)
 	if !started {
 		t.Fatal("unlock job did not start")
@@ -594,7 +715,6 @@ func TestBackgroundInvalidatesCreateAndRendersUnlockOnReturn(
 				shell.markVaultCreated()
 			}
 		},
-		true,
 	)
 	if !started {
 		t.Fatal("create job did not start")
@@ -635,7 +755,6 @@ func TestBackgroundInvalidatesChangeMasterCompletion(t *testing.T) {
 		},
 		func(error) { completed.Store(true) },
 		nil,
-		true,
 	)
 	if !started {
 		t.Fatal("change-password job did not start")
@@ -669,7 +788,6 @@ func TestShutdownWaitsForJobAndRejectsCompletion(t *testing.T) {
 		},
 		func(error) { completed.Store(true) },
 		nil,
-		true,
 	) {
 		t.Fatal("unlock job did not start")
 	}
@@ -748,4 +866,112 @@ func newDelayedShell(
 	)
 	shell.dispatch = func(callback func()) { callback() }
 	return shell, fyneApp, clipboard
+}
+
+// TestFocusLossDoesNotLockImmediately covers the defect where clicking any
+// other application locked the vault at once.
+//
+// Fyne reports desktop focus loss through OnExitedForeground, the same
+// callback mobile uses for real backgrounding. Wiring that straight to a lock
+// made the vault unusable: copying a credential and switching to a browser to
+// paste it locked the vault before the paste.
+func TestFocusLossDoesNotLockImmediately(t *testing.T) {
+	fyneApp := fynetest.NewApp()
+	service := &fakeService{}
+	shell := NewApplication(
+		fyneApp,
+		NewController(service, &fakeGenerator{}),
+		inertClipboard{},
+		nil,
+		false,
+		t.TempDir(),
+	)
+	shell.unlocked = true
+	shell.showMain()
+
+	// A long grace period stands in for the default.
+	shell.SetFocusLockDelay(600)
+	shell.WindowUnfocused("unfocused")
+
+	if !shell.unlocked {
+		t.Fatal("vault locked immediately on focus loss")
+	}
+	shell.stateMu.Lock()
+	foreground := shell.foreground
+	shell.stateMu.Unlock()
+	if !foreground {
+		t.Fatal("focus loss marked the app as backgrounded")
+	}
+
+	// Returning to the window cancels the pending lock.
+	shell.WindowFocused("refocused")
+	shell.focusMu.Lock()
+	pending := shell.focusTimer != nil
+	shell.focusMu.Unlock()
+	if pending {
+		t.Fatal("refocusing did not cancel the pending lock")
+	}
+
+	shell.Shutdown()
+	fyneApp.Quit()
+}
+
+// TestFocusLossLocksImmediatelyWhenConfigured keeps the strict behaviour
+// available for users who want it.
+func TestFocusLossLocksImmediatelyWhenConfigured(t *testing.T) {
+	fyneApp := fynetest.NewApp()
+	shell := NewApplication(
+		fyneApp,
+		NewController(&fakeService{}, &fakeGenerator{}),
+		inertClipboard{},
+		nil,
+		false,
+		t.TempDir(),
+	)
+	shell.unlocked = true
+	shell.showMain()
+
+	shell.SetFocusLockDelay(0)
+	shell.WindowUnfocused("unfocused")
+
+	shell.stateMu.Lock()
+	foreground := shell.foreground
+	shell.stateMu.Unlock()
+	if foreground {
+		t.Fatal("immediate mode did not background the app")
+	}
+
+	shell.Shutdown()
+	fyneApp.Quit()
+}
+
+// TestFocusLossNeverLocksWhenDisabled verifies the opt-out.
+func TestFocusLossNeverLocksWhenDisabled(t *testing.T) {
+	fyneApp := fynetest.NewApp()
+	shell := NewApplication(
+		fyneApp,
+		NewController(&fakeService{}, &fakeGenerator{}),
+		inertClipboard{},
+		nil,
+		false,
+		t.TempDir(),
+	)
+	shell.unlocked = true
+	shell.showMain()
+
+	shell.SetFocusLockDelay(focusLockNever)
+	shell.WindowUnfocused("unfocused")
+
+	shell.focusMu.Lock()
+	pending := shell.focusTimer != nil
+	shell.focusMu.Unlock()
+	if pending {
+		t.Fatal("a lock was scheduled although focus locking is disabled")
+	}
+	if !shell.unlocked {
+		t.Fatal("vault locked although focus locking is disabled")
+	}
+
+	shell.Shutdown()
+	fyneApp.Quit()
 }

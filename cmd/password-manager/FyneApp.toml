@@ -1,0 +1,17 @@
+[Details]
+Icon = "../../assets/Icon.png"
+Name = "Password manager"
+ID = "com.syntrope.passwordmanager"
+Version = "0.2.0"
+Build = 2
+
+# The pinned Fyne v1.7.2 packager selects its aapt2 manifest compiler only
+# when adaptive-icon metadata is present. The legacy encoder does not know the
+# Android fullBackupContent attribute. These existing layers therefore keep
+# the required backup policy while also producing an adaptive launcher icon.
+[AdaptiveIcon]
+Foreground = "../../assets/logo-mark-transparent.png"
+Background = "../../assets/Icon.png"
+
+[Migrations]
+fyneDo = true

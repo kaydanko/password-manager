@@ -19,23 +19,43 @@ const (
 	_ uint32 = Argon2idVersion - uint32(argon2.Version)
 	_ uint32 = uint32(argon2.Version) - Argon2idVersion
 
-	// Argon2 memory is expressed in KiB, matching argon2.IDKey.
-	DefaultArgon2MemoryKiB   uint32 = 64 * 1024
-	DefaultArgon2Iterations  uint32 = 3
-	DefaultArgon2Parallelism uint8  = 4
-	DefaultArgon2SaltLength  uint32 = 16
-	DefaultArgon2KeyLength   uint32 = 32
+	// DefaultArgon2MemoryKiB is the desktop profile's memory cost. Argon2
+	// memory is expressed in KiB, matching argon2.IDKey.
+	DefaultArgon2MemoryKiB uint32 = 64 * 1024
+	// DefaultArgon2Iterations is the desktop profile's time cost.
+	DefaultArgon2Iterations uint32 = 3
+	// DefaultArgon2Parallelism is the desktop profile's lane count.
+	DefaultArgon2Parallelism uint8 = 4
+	// DefaultArgon2SaltLength is the salt width for new vaults, in bytes.
+	DefaultArgon2SaltLength uint32 = 16
+	// DefaultArgon2KeyLength is the derived key width, in bytes.
+	DefaultArgon2KeyLength uint32 = 32
 
-	MinArgon2MemoryKiB   uint32 = 19 * 1024
-	MaxArgon2MemoryKiB   uint32 = 256 * 1024
-	MinArgon2Iterations  uint32 = 2
-	MaxArgon2Iterations  uint32 = 6
-	MinArgon2Parallelism uint8  = 1
-	MaxArgon2Parallelism uint8  = 16
-	MinArgon2SaltLength  uint32 = 16
-	MaxArgon2SaltLength  uint32 = 64
-	MinArgon2KeyLength   uint32 = 16
-	MaxArgon2KeyLength   uint32 = 64
+	// The Min/Max bounds below are the parameters accepted from an untrusted
+	// vault header. Lower bounds reject a weakened KDF; upper bounds reject a
+	// container crafted to exhaust memory or CPU on open. See
+	// docs/adr/0005-argon2id-key-derivation.md.
+
+	// MinArgon2MemoryKiB is the smallest accepted memory cost.
+	MinArgon2MemoryKiB uint32 = 19 * 1024
+	// MaxArgon2MemoryKiB is the largest accepted memory cost.
+	MaxArgon2MemoryKiB uint32 = 256 * 1024
+	// MinArgon2Iterations is the smallest accepted time cost.
+	MinArgon2Iterations uint32 = 2
+	// MaxArgon2Iterations is the largest accepted time cost.
+	MaxArgon2Iterations uint32 = 6
+	// MinArgon2Parallelism is the smallest accepted lane count.
+	MinArgon2Parallelism uint8 = 1
+	// MaxArgon2Parallelism is the largest accepted lane count.
+	MaxArgon2Parallelism uint8 = 16
+	// MinArgon2SaltLength is the smallest accepted salt width, in bytes.
+	MinArgon2SaltLength uint32 = 16
+	// MaxArgon2SaltLength is the largest accepted salt width, in bytes.
+	MaxArgon2SaltLength uint32 = 64
+	// MinArgon2KeyLength is the smallest accepted derived key width.
+	MinArgon2KeyLength uint32 = 16
+	// MaxArgon2KeyLength is the largest accepted derived key width.
+	MaxArgon2KeyLength uint32 = 64
 
 	// MaxArgon2WorkKiBIterations caps the combined memory/time work accepted
 	// from an untrusted vault header.
@@ -43,8 +63,12 @@ const (
 )
 
 var (
+	// ErrInvalidArgon2Parameters means a parameter set fell outside the
+	// accepted bounds above.
 	ErrInvalidArgon2Parameters = errors.New("invalid Argon2id parameters")
-	ErrInvalidSalt             = errors.New("invalid Argon2id salt")
+	// ErrInvalidSalt means the salt was missing or its length was outside the
+	// accepted range.
+	ErrInvalidSalt = errors.New("invalid Argon2id salt")
 )
 
 // Argon2Parameters contains all persisted Argon2id settings. MemoryKiB is in

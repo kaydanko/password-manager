@@ -12,9 +12,12 @@ import (
 var (
 	// ErrAuthentication intentionally covers both an incorrect master password
 	// and any authentication failure caused by tampering.
-	ErrAuthentication    = cryptography.ErrAuthentication
+	ErrAuthentication = cryptography.ErrAuthentication
+	// ErrPlaintextTooLarge means the vault JSON exceeded MaxPlaintextLength.
 	ErrPlaintextTooLarge = errors.New("vault plaintext is too large")
-	ErrSessionCleared    = errors.New("vault session is cleared")
+	// ErrSessionCleared means the key session was cleared by Lock and can no
+	// longer seal or open.
+	ErrSessionCleared = errors.New("vault session is cleared")
 )
 
 // Session retains only the derived encryption key and the public KDF
@@ -254,4 +257,65 @@ func wipe(data []byte) {
 		data[index] = 0
 	}
 	runtime.KeepAlive(data)
+}
+
+// ExportKey returns a copy of the session's derived vault key so it can be
+// sealed into OS-protected storage for biometric unlock.
+//
+// This is deliberately narrow. The exported value is the key for THIS vault's
+// current salt, not the master password, so a disclosure is scoped to one
+// vault and is invalidated by a master-password change, which generates a new
+// salt. Callers must wipe the returned slice. See
+// docs/adr/0013-biometric-unlock.md.
+func (session *Session) ExportKey() ([]byte, error) {
+	if session == nil {
+		return nil, ErrSessionCleared
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.cleared || session.key == nil {
+		return nil, ErrSessionCleared
+	}
+	return append([]byte(nil), session.key...), nil
+}
+
+// OpenSessionWithKey parses and authenticates a PMV1 container using a
+// previously derived vault key instead of a master password. It is the
+// biometric-unlock counterpart of OpenSession and performs no key derivation.
+//
+// The container's salt and KDF parameters still have to match the ones the key
+// was derived from. If they do not — because the master password was changed
+// on another device, or the vault file was replaced — authentication fails
+// with ErrAuthentication exactly as a wrong password would, and the caller
+// must fall back to the master password.
+func OpenSessionWithKey(
+	container, vaultKey []byte,
+) ([]byte, *Session, error) {
+	parsed, err := parseContainer(container)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(vaultKey) != cryptography.XChaCha20Poly1305KeyLength {
+		return nil, nil, cryptography.ErrInvalidKey
+	}
+
+	plaintext, err := cryptography.Decrypt(
+		vaultKey,
+		parsed.nonce,
+		parsed.ciphertext,
+		parsed.additionalData,
+	)
+	if err != nil {
+		if errors.Is(err, cryptography.ErrAuthentication) {
+			return nil, nil, ErrAuthentication
+		}
+		return nil, nil, ErrInvalidFormat
+	}
+
+	session := &Session{
+		key:        append([]byte(nil), vaultKey...),
+		parameters: parsed.parameters,
+		salt:       append([]byte(nil), parsed.salt...),
+	}
+	return plaintext, session, nil
 }

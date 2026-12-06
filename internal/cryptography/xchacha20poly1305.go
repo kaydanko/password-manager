@@ -8,15 +8,26 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
+// Fixed sizes of the AEAD construction, re-exported so callers and the PMV1
+// parser can validate header lengths without importing the cipher package.
 const (
-	XChaCha20Poly1305KeyLength   = chacha20poly1305.KeySize
+	// XChaCha20Poly1305KeyLength is the 256-bit key width, in bytes.
+	XChaCha20Poly1305KeyLength = chacha20poly1305.KeySize
+	// XChaCha20Poly1305NonceLength is the 192-bit nonce width, in bytes. The
+	// extended nonce is what makes random per-seal generation safe.
 	XChaCha20Poly1305NonceLength = chacha20poly1305.NonceSizeX
-	XChaCha20Poly1305Overhead    = chacha20poly1305.Overhead
+	// XChaCha20Poly1305Overhead is the Poly1305 authentication tag width.
+	XChaCha20Poly1305Overhead = chacha20poly1305.Overhead
 )
 
 var (
-	ErrInvalidKey     = errors.New("invalid XChaCha20-Poly1305 key")
-	ErrInvalidNonce   = errors.New("invalid XChaCha20-Poly1305 nonce")
+	// ErrInvalidKey means the supplied key was not exactly 32 bytes.
+	ErrInvalidKey = errors.New("invalid XChaCha20-Poly1305 key")
+	// ErrInvalidNonce means the supplied nonce was not exactly 24 bytes.
+	ErrInvalidNonce = errors.New("invalid XChaCha20-Poly1305 nonce")
+	// ErrAuthentication means the AEAD tag did not verify. It deliberately
+	// does not distinguish a wrong password from tampering: that distinction
+	// would be an oracle and is not actionable for the user.
 	ErrAuthentication = errors.New("vault authentication failed")
 )
 

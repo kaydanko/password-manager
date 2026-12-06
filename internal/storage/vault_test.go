@@ -145,7 +145,6 @@ func TestOpenTamperingReturnsAuthenticationError(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			tampered := bytes.Clone(container)
 			tampered[test.offset] ^= 0x01
@@ -251,7 +250,6 @@ func TestOpenRejectsMalformedContainers(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			_, err := Open(test.container, []byte("password"))
 			if !errors.Is(err, ErrInvalidFormat) {

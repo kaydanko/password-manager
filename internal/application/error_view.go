@@ -12,8 +12,12 @@ import (
 // details outside the application boundary.
 type ErrorSeverity uint8
 
+// Severity levels for a presented error.
 const (
+	// ErrorSeverityError marks an operation that did not take effect.
 	ErrorSeverityError ErrorSeverity = iota
+	// ErrorSeverityWarning marks an operation that did take effect but whose
+	// durability or completeness could not be confirmed.
 	ErrorSeverityWarning
 )
 
@@ -71,6 +75,22 @@ func DescribeError(err error) ErrorView {
 		}
 	case errors.Is(err, ErrInvalidMasterPassword):
 		return ErrorView{Message: "Enter a master password."}
+	case errors.Is(err, ErrDuressAlreadyConfigured):
+		return ErrorView{
+			Message: "A duress password is already configured. Lock the app and unlock with it to review or edit the decoy vault.",
+		}
+	case errors.Is(err, ErrDuressPasswordConflict):
+		return ErrorView{
+			Message: "Choose a duress password that is different from the primary master password.",
+		}
+	case errors.Is(err, ErrDuressUnavailable):
+		return ErrorView{
+			Message: "This protection can only be configured from the primary vault.",
+		}
+	case errors.Is(err, ErrInvalidDuressSeed):
+		return ErrorView{
+			Message: "The decoy vault could not be generated safely. Try again.",
+		}
 	case errors.Is(err, ErrInvalidCredential):
 		return ErrorView{Message: "Give this credential a title and valid values."}
 	case errors.Is(err, ErrCredentialNotFound):

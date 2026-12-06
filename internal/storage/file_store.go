@@ -21,19 +21,41 @@ const (
 	rootLockFilename                 = ".pm-root.lock"
 )
 
+// Sentinel errors returned by FileStore. The three publication outcomes are
+// deliberately distinct: callers must be able to tell "nothing was written"
+// from "written but not confirmed durable". See
+// docs/adr/0008-atomic-publication-with-revision-cas.md.
 var (
-	ErrVaultNotFound          = errors.New("vault file not found")
-	ErrVaultAlreadyExists     = errors.New("vault file already exists")
-	ErrVaultFileTooLarge      = errors.New("vault file is too large")
-	ErrVaultFileEmpty         = errors.New("vault file is empty")
-	ErrUnsafeVaultPath        = errors.New("unsafe vault path")
-	ErrVaultNotRegular        = errors.New("vault path is not a regular file")
+	// ErrVaultNotFound means no vault exists under that name.
+	ErrVaultNotFound = errors.New("vault file not found")
+	// ErrVaultAlreadyExists means Create found an existing vault.
+	ErrVaultAlreadyExists = errors.New("vault file already exists")
+	// ErrVaultFileTooLarge means the file exceeded the largest structurally
+	// valid PMV1 container. It is reported before the file is read into
+	// memory.
+	ErrVaultFileTooLarge = errors.New("vault file is too large")
+	// ErrVaultFileEmpty means the file exists but has zero length.
+	ErrVaultFileEmpty = errors.New("vault file is empty")
+	// ErrUnsafeVaultPath means the path escaped the vault root, was a
+	// symlink, used a reserved internal name, or changed identity mid-open.
+	ErrUnsafeVaultPath = errors.New("unsafe vault path")
+	// ErrVaultNotRegular means the path resolved to something other than a
+	// regular file.
+	ErrVaultNotRegular = errors.New("vault path is not a regular file")
+	// ErrConcurrentModification means the on-disk revision no longer matched
+	// the expected one. Nothing was published, and the caller's in-memory
+	// state is still authoritative and still dirty.
 	ErrConcurrentModification = errors.New(
 		"vault was modified by another process",
 	)
+	// ErrDurabilityUncertain means the new primary IS visible and its
+	// returned revision is committed, but a later durability step failed.
+	// Callers should adopt the revision and warn the user.
 	ErrDurabilityUncertain = errors.New(
 		"vault publication succeeded but durability is uncertain",
 	)
+	// ErrPartialPublication means a backup name changed but the primary did
+	// not. The existing primary and its key session remain authoritative.
 	ErrPartialPublication = errors.New(
 		"vault backup was published but the primary was not",
 	)
@@ -71,6 +93,8 @@ func (err *PublicationError) Unwrap() error {
 	return err.Err
 }
 
+// Is maps a PublicationError onto the sentinel matching how far publication
+// actually got, so callers can use errors.Is without inspecting the struct.
 func (err *PublicationError) Is(target error) bool {
 	if target == ErrDurabilityUncertain {
 		return err != nil && err.PrimaryCommitted
@@ -396,6 +420,63 @@ func (store *FileStore) ReplacePassword(
 	return revision, nil
 }
 
+// Destroy permanently removes a vault and its backup, and reports success when
+// neither existed.
+//
+// This is the storage half of the only exit from a forgotten master password.
+// The key is derived from that password alone, so an unopenable container can
+// never be read again by anyone, including this application; erasing it is the
+// sole way to make the name available to Create. Callers must have confirmed
+// the data loss with the user first.
+func (store *FileStore) Destroy(name string) error {
+	safeName, err := SafeVaultFilename(name)
+	if err != nil {
+		return err
+	}
+
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if err := store.ensureOpenLocked(); err != nil {
+		return err
+	}
+	return store.withRootLockLocked(func() error {
+		// The backup goes first. A crash between the two removals then leaves
+		// the primary alone, which Load and Open still handle, rather than a
+		// backup whose primary is gone.
+		if err := store.removeLocked(safeName + ".backup"); err != nil {
+			return err
+		}
+		if err := store.removeLocked(safeName); err != nil {
+			return err
+		}
+		if err := syncRootDirectory(store.root); err != nil {
+			return fmt.Errorf("sync vault directory: %w", err)
+		}
+		return nil
+	})
+}
+
+func (store *FileStore) removeLocked(name string) error {
+	info, err := store.root.Lstat(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect vault file: %w", err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%w: symbolic link", ErrUnsafeVaultPath)
+	}
+	if !info.Mode().IsRegular() {
+		return ErrVaultNotRegular
+	}
+	if err := store.root.Remove(name); err != nil &&
+		!errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove vault file: %w", err)
+	}
+	return nil
+}
+
 // Load reads and structurally validates a PMV1 container. The file size is
 // checked before allocation and the returned revision identifies its bytes.
 func (store *FileStore) Load(name string) ([]byte, Revision, error) {
@@ -458,7 +539,7 @@ func (store *FileStore) withRootLockLocked(operation func() error) error {
 	if err != nil {
 		return fmt.Errorf("open root lock: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if err := file.Chmod(privateFileMode); err != nil {
 		return fmt.Errorf("set root lock permissions: %w", err)
 	}
@@ -514,7 +595,7 @@ func (store *FileStore) loadLocked(name string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("open vault file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
@@ -594,25 +675,25 @@ func (store *FileStore) atomicWriteLocked(
 		}
 		cleanup = false
 	} else {
-		// A hard link publishes the fully synced temporary inode without an
-		// overwrite window and fails atomically if another process won a
-		// concurrent create.
-		if err := store.root.Link(temporaryName, name); err != nil {
-			if errors.Is(err, fs.ErrExist) {
+		created, createErr := publishNewFileAtomic(
+			store.root,
+			temporaryName,
+			name,
+		)
+		if createErr != nil {
+			if errors.Is(createErr, fs.ErrExist) {
 				return false, ErrVaultAlreadyExists
 			}
-			return false, fmt.Errorf("atomically create vault: %w", err)
-		}
-		published = true
-		if err := store.root.Remove(temporaryName); err != nil {
-			return true, fmt.Errorf(
-				"remove linked temporary vault: %w",
-				err,
+			if created {
+				return true, createErr
+			}
+			return false, fmt.Errorf(
+				"atomically create vault: %w",
+				createErr,
 			)
 		}
 		cleanup = false
 	}
-	published = true
 	if store.afterRename != nil {
 		if err := store.afterRename(temporaryName, name); err != nil {
 			return true, err

@@ -17,26 +17,29 @@ import (
 
 	"passwordmanager/internal/application"
 	"passwordmanager/internal/generator"
+	"passwordmanager/internal/platform/acousticalert"
 	"passwordmanager/internal/platform/autolock"
+	"passwordmanager/internal/platform/biometrics"
 	platformclipboard "passwordmanager/internal/platform/clipboard"
 	"passwordmanager/internal/storage"
 	"passwordmanager/internal/ui"
 )
 
 const (
-	applicationID   = "io.github.embervault.passwordmanager"
-	qaApplicationID = "io.github.embervault.passwordmanager.qa"
+	applicationID   = "com.syntrope.passwordmanager"
+	qaApplicationID = "com.syntrope.passwordmanager.qa"
 
 	// QADataDirectoryEnv isolates native smoke tests from production data.
 	// Its value must be an absolute path.
-	QADataDirectoryEnv = "EMBER_VAULT_QA_DATA_DIR"
+	QADataDirectoryEnv = "PASSWORD_MANAGER_QA_DATA_DIR"
 	// QAExitAfterEnv requests a clean automatic exit for native smoke tests.
-	QAExitAfterEnv = "EMBER_VAULT_QA_EXIT_AFTER"
+	QAExitAfterEnv = "PASSWORD_MANAGER_QA_EXIT_AFTER"
 )
 
 // LifecycleHooks are the exact callbacks wired to Fyne. Tests can invoke the
 // same functions without depending on a concrete Fyne lifecycle type.
 type LifecycleHooks struct {
+	Started           func()
 	EnteredForeground func()
 	ExitedForeground  func()
 	Stopped           func()
@@ -44,16 +47,19 @@ type LifecycleHooks struct {
 
 // Options injects desktop composition dependencies for headless tests.
 type Options struct {
-	App           fyne.App
-	DataDirectory string
-	Service       application.Service
-	StoreCloser   io.Closer
-	Clipboard     platformclipboard.SecretClipboard
-	Generator     generator.PasswordGenerator
-	FirstRun      *bool
-	SkipRun       bool
-	ExitAfter     time.Duration
-	OnReady       func(*ui.Application, LifecycleHooks)
+	App                fyne.App
+	DataDirectory      string
+	Service            application.Service
+	StoreCloser        io.Closer
+	Clipboard          platformclipboard.SecretClipboard
+	Biometrics         biometrics.KeyStore
+	Generator          generator.PasswordGenerator
+	DuressAlertEmitter ui.DuressAlertEmitter
+	DeviceMode         *ui.DeviceMode
+	FirstRun           *bool
+	SkipRun            bool
+	ExitAfter          time.Duration
+	OnReady            func(*ui.Application, LifecycleHooks)
 }
 
 type launchConfiguration struct {
@@ -239,7 +245,7 @@ func productionDataDirectory() (string, error) {
 		root = filepath.Join(configDirectory, "fyne")
 	}
 	if root == "" || !filepath.IsAbs(root) {
-		return "", fmt.Errorf("Fyne configuration root is unavailable")
+		return "", fmt.Errorf("fyne configuration root is unavailable")
 	}
 	return filepath.Join(root, applicationID), nil
 }
@@ -252,7 +258,7 @@ func fallbackDataDirectory() (string, error) {
 	if configDirectory == "" || !filepath.IsAbs(configDirectory) {
 		return "", fmt.Errorf("user configuration root is unavailable")
 	}
-	return filepath.Join(configDirectory, "EmberVault"), nil
+	return filepath.Join(configDirectory, "PasswordManager"), nil
 }
 
 func sameDirectory(first, second string) bool {
@@ -299,7 +305,7 @@ func RunWithOptions(options Options) error {
 	)
 	if err != nil {
 		if closer != nil {
-			closer.Close()
+			_ = closer.Close()
 		}
 		return fmt.Errorf("inspect encrypted vault: %w", err)
 	}
@@ -309,11 +315,17 @@ func RunWithOptions(options Options) error {
 		passwordGenerator = generator.NewGenerator()
 	}
 	controller := ui.NewController(vaultService, passwordGenerator)
+	// Biometric unlock is opt-in and per-vault. The vault identity is the
+	// application ID, so a QA launch can never reach the production keychain
+	// item and vice versa.
+	biometricStore := options.Biometrics
+	if biometricStore == nil {
+		biometricStore = newPlatformBiometrics()
+	}
+	controller.SetBiometrics(biometricStore, configuredApplicationID(options))
 	secretClipboard := options.Clipboard
 	if secretClipboard == nil {
-		secretClipboard = platformclipboard.NewFyneAdapter(
-			desktopApp.Clipboard(),
-		)
+		secretClipboard = newFyneClipboard(desktopApp.Clipboard())
 	}
 
 	var shell *ui.Application
@@ -329,14 +341,24 @@ func RunWithOptions(options Options) error {
 			})
 		},
 	)
-	shell = ui.NewApplication(
+	deviceMode := ui.CurrentDeviceMode()
+	if options.DeviceMode != nil {
+		deviceMode = *options.DeviceMode
+	}
+	shell = ui.NewApplicationWithDeviceMode(
 		desktopApp,
 		controller,
 		secretClipboard,
 		idleLock,
 		firstRun,
 		vaultDirectory,
+		deviceMode,
 	)
+	duressAlertEmitter := options.DuressAlertEmitter
+	if duressAlertEmitter == nil {
+		duressAlertEmitter = acousticalert.NewOtoEmitter()
+	}
+	shell.SetDuressAlertEmitter(duressAlertEmitter)
 
 	var (
 		closeStoreOnce sync.Once
@@ -350,16 +372,7 @@ func RunWithOptions(options Options) error {
 		})
 	}
 	hooks := LifecycleHooks{
-		EnteredForeground: func() {
-			shell.EnterForeground(
-				"Vault remains locked after returning to the app.",
-			)
-		},
-		ExitedForeground: func() {
-			shell.ExitForeground(
-				"Vault locked because the app moved to the background.",
-			)
-		},
+		Started: shell.RestoreScreenGuard,
 		Stopped: func() {
 			// The native driver is already gone when Fyne delivers this
 			// callback. Only driver-independent shell cleanup is safe here.
@@ -367,6 +380,35 @@ func RunWithOptions(options Options) error {
 			closeStore()
 		},
 	}
+	if deviceMode.Mobile {
+		// Mobile foreground/background callbacks represent an Activity leaving
+		// the screen, not a user briefly focusing another desktop window. Lock
+		// and wipe immediately; backgrounding is never an alert-emission path.
+		hooks.EnteredForeground = func() {
+			shell.EnterMobileForeground(
+				"Vault remains locked after returning to the app.",
+			)
+		}
+		hooks.ExitedForeground = func() {
+			shell.ExitMobileForeground(
+				"Vault locked while the app was not in use.",
+			)
+		}
+	} else {
+		// Fyne reports desktop window focus changes through these lifecycle
+		// callbacks, so retain the focus-aware grace-period handlers.
+		hooks.EnteredForeground = func() {
+			shell.WindowFocused(
+				"Vault remains locked after returning to the app.",
+			)
+		}
+		hooks.ExitedForeground = func() {
+			shell.WindowUnfocused(
+				"Vault locked while the app was not in use.",
+			)
+		}
+	}
+	desktopApp.Lifecycle().SetOnStarted(hooks.Started)
 	desktopApp.Lifecycle().SetOnEnteredForeground(
 		hooks.EnteredForeground,
 	)
@@ -463,4 +505,39 @@ func vaultIsMissing(vaultDirectory string) (bool, error) {
 	default:
 		return false, err
 	}
+}
+
+// newFyneClipboard binds the toolkit-independent clipboard adapter to Fyne's
+// application clipboard and threading model.
+//
+// This wiring lives in the composition root on purpose. fyne.Clipboard
+// structurally satisfies platformclipboard.Backend, so the adapter itself
+// never imports the UI toolkit and stays reusable behind another interface.
+// tests/architecture_test.go enforces that boundary.
+func newFyneClipboard(
+	backend fyne.Clipboard,
+) *platformclipboard.Adapter {
+	return platformclipboard.NewAdapter(
+		backend,
+		func(
+			delay time.Duration,
+			callback func(),
+		) platformclipboard.Timer {
+			return time.AfterFunc(delay, callback)
+		},
+		fyne.Do,
+	)
+}
+
+// configuredApplicationID reports the identity under which biometric keys are
+// stored. Tests and QA launches supply their own Fyne app, whose UniqueID
+// carries the QA application ID, which keeps their keychain entries separate
+// from production.
+func configuredApplicationID(options Options) string {
+	if options.App != nil {
+		if id := options.App.UniqueID(); id != "" {
+			return id
+		}
+	}
+	return applicationID
 }

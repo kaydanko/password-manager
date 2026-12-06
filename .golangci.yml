@@ -1,0 +1,147 @@
+# golangci-lint configuration for Password manager.
+#
+# The linter set is chosen for a security-critical codebase rather than for
+# maximum coverage: every enabled linter must catch a class of defect that
+# would actually matter here, because a noisy linter is one that gets disabled.
+#
+# Run with: make lint-full
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    # Correctness
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - bodyclose
+    - nilerr
+    - noctx
+    - rowserrcheck
+    - durationcheck
+    - exhaustive
+    - makezero
+    - nilnil
+
+    # Security. gosec is the reason this config exists: it flags weak
+    # randomness, unhandled crypto errors, permissive file modes, and
+    # path handling built from unvalidated input.
+    - gosec
+
+    # Error handling discipline. errorlint enforces correct %w usage and
+    # errors.Is/As comparisons.
+    #
+    # wrapcheck is deliberately NOT enabled. Its model is "wrap every error
+    # crossing a package boundary", which directly conflicts with this
+    # module's error contract: callers distinguish ErrConcurrentModification,
+    # ErrPartialPublication, and ErrDurabilityUncertain with errors.Is, and
+    # those sentinels are propagated unchanged so the distinction survives the
+    # trip from storage through application to the UI. Configuring wrapcheck
+    # to accept that would mean excluding the whole module, which is the same
+    # as not running it. See docs/adr/0008.
+    - errorlint
+
+    # Readability and dead weight
+    - revive
+    - misspell
+    - unconvert
+    - unparam
+    - wastedassign
+    - copyloopvar
+    - predeclared
+
+    # Formatting
+    - gocritic
+
+  settings:
+    gosec:
+      excludes:
+        # G115 (integer conversion overflow) fires on the container parser's
+        # deliberate, bounds-checked narrowing of header length fields. The
+        # bounds are validated before every conversion and are covered by fuzz
+        # tests; see docs/adr/0007-pmv1-authenticated-container.md.
+        - G115
+      config:
+        # The vault root is 0700 and vault files are 0600. Anything more
+        # permissive is a defect.
+        G301: "0750"
+        G302: "0600"
+        G306: "0600"
+
+    errcheck:
+      check-type-assertions: true
+      # An explicit `_ =` is how this codebase states that an error is
+      # deliberately ignored, and every such site carries a comment. Flagging
+      # the explicit form would push authors back to a bare call, which is the
+      # thing actually worth catching.
+      check-blank: false
+
+    revive:
+      rules:
+        - name: exported
+          disabled: false
+        - name: package-comments
+          disabled: false
+        - name: error-strings
+        - name: error-naming
+        - name: context-as-argument
+        - name: indent-error-flow
+        - name: empty-block
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: redefines-builtin-id
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+      disabled-checks:
+        # The codebase deliberately uses long, descriptive parameter names and
+        # explicit if/else over terser forms for auditability.
+        - ifElseChain
+        - singleCaseSwitch
+        - hugeParam
+
+    exhaustive:
+      default-signifies-exhaustive: true
+
+  exclusions:
+    generated: lax
+    rules:
+      # Test files may construct deliberately invalid state and ignore errors
+      # from helpers whose failure is asserted separately.
+      - path: _test\.go
+        linters:
+          - gosec
+          - wrapcheck
+          - unparam
+          - errcheck
+
+      # The icon generator is standalone build tooling, not shipped code.
+      - path: build/icongen/
+        linters:
+          - gosec
+
+      # cgo files must import both "C" and "unsafe"; gocritic's dupImport
+      # misreads the pair as one package imported twice. The rule is correct
+      # for ordinary Go and simply does not apply to a cgo preamble.
+      - path: _darwin\.go
+        text: "dupImport"
+        linters:
+          - gocritic
+          - wrapcheck
+
+    paths:
+      - dist
+      - \.tools
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

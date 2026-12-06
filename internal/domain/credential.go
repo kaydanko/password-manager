@@ -1,3 +1,8 @@
+// Package domain contains the entities and lifecycle state of a vault.
+//
+// It is the innermost layer: it imports no other internal package and no
+// third-party package, so it stays portable across any storage or interface
+// choice. tests/architecture_test.go enforces both properties.
 package domain
 
 import "time"

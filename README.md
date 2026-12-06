@@ -1,127 +1,171 @@
-# Ember Vault
+# Password manager
 
-A local-first desktop password manager written in Go with a Fyne interface.
-Version 0.1 is desktop-only: it targets a keyboard-and-mouse window with a
-safe minimum content size of 960×680. Mobile and responsive small-screen
-layouts are not supported yet.
+Password manager is a local-first password manager written in Go with a Fyne
+interface. Version 0.2.0 supports desktop use and an installable Android arm64
+debug build. It keeps an authenticated primary vault and an optional encrypted
+decoy vault on the local device and does not require an account.
 
-Current scope:
+## Status
 
-- a desktop create/unlock/lock flow with masked master-password fields;
-- a searchable split credential list and detail view;
-- credential add, edit, delete, username/password copy, and a configurable
-  cryptographically secure password generator;
-- security settings for master-password changes, inactivity locking, and
-  clipboard clearing;
-- platform-independent domain models;
-- an authenticated, versioned PMV1 vault container using Argon2id v1.3 and
-  XChaCha20-Poly1305;
-- atomic PMV1 file persistence with a previous-ciphertext backup;
-- a key-only unlocked session and application service for vault lifecycle,
-  credential CRUD, search, and master-password changes;
-- a custom dark “quiet security atelier” theme using only packaged Fyne
-  resources.
+Implemented in v0.2:
 
-The app has no account, network sync, browser extension, import/export, or
-master-password recovery service in the current scope.
+- create, unlock, lock, and change the master password;
+- add, edit, delete, search, and copy credentials;
+- generate passwords with cryptographically secure randomness;
+- configurable inactivity locking and conditional clipboard clearing;
+- PMV1 encryption with Argon2id v1.3 and XChaCha20-Poly1305;
+- atomic local persistence, encrypted previous-revision backup, and
+  cooperative multi-process conflict detection;
+- opt-in Touch ID unlock on macOS, Windows Hello unlock on Windows, and
+  fingerprint or face unlock on Android 11 and newer (BiometricPrompt with
+  `BIOMETRIC_STRONG`), storing only the derived vault key and never the
+  master password;
+- optional duress password that opens an automatically seeded, independently
+  editable decoy vault without identifying it on the unlocked screen;
+- optional acoustic duress alert to an already-paired listener, attempting to
+  play encrypted `COMPROMISE` then `SOS` records after an explicit decoy-vault
+  lock or an eligible application-close path;
+- a phone-first Android shell with one-pane list/detail navigation, touch
+  actions, and immediate locking when the app enters the background;
+- a verified, debug-signed Android arm64 APK whose only permission is
+  `USE_BIOMETRIC`, with no network permission and Android backup disabled;
+- isolated, auto-exiting native QA mode.
 
-## Run the desktop app
+Not implemented yet: network sync, browser extensions, import/export, or
+master-password recovery. Android screen-capture blocking is unavailable, and
+Android biometric unlock needs Android 11 (API 30) or newer: older phones are
+told so and keep the master password. The Android artifact is debug-signed and arm64-only;
+it is not a Play release. The macOS installer is ad-hoc signed rather than
+Developer ID signed and notarized.
+
+## Install on macOS
+
+Build the installer from source with Go 1.26.5 or newer and the Xcode
+command-line tools. The module's minimum version lets Go's automatic
+toolchain selection use the verified Go 1.26.5 floor:
 
 ```sh
+build/darwin/package.sh
+```
+
+This produces `dist/PasswordManager-<version>-macOS.dmg`. Open it and drag
+**Password manager** to the Applications folder.
+
+The bundle is a universal binary (Apple Silicon and Intel) and is ad-hoc code
+signed. It is **not** signed with an Apple Developer ID and **not** notarized,
+so there is no published download link: a DMG fetched from the internet would
+be quarantined and refused by Gatekeeper. A DMG you build yourself carries no
+quarantine flag and opens normally. If you copy one between machines, see
+[Install a copied build](docs/HOW_TO.md#install-a-copied-build).
+
+To run from source without packaging:
+
+```sh
+go mod download
 go run ./cmd/password-manager
 ```
 
-The first launch creates `vault.pmv` inside Fyne's private application storage
-root. Later launches open the Unlock screen. The window provides these desktop
-shortcuts:
+Linux builds also need a C compiler, OpenGL headers, and X11 development
+headers. On Debian or Ubuntu:
 
-- Command/Ctrl+N — add a credential;
-- Command/Ctrl+F — focus search;
-- Command/Ctrl+L — lock.
+```sh
+sudo apt-get install gcc libasound2-dev libgl1-mesa-dev xorg-dev
+```
 
-Copied secrets clear after the configured timeout only if the clipboard still
-contains the value Ember Vault wrote. Replacing the clipboard yourself prevents
-a late timer from erasing the replacement. The vault also locks after the
-configured inactivity period and when Fyne reports that the app left the
-foreground. Locking clears the clipboard and removes presented secrets from the
-UI.
+The first launch creates `vault.pmv` in Fyne's private application storage
+directory. A lost master password cannot be recovered; the unlock screen can
+only offer to erase the vault and start a new one.
 
-Master-password changes are available from **Security & backup** while the
-vault is unlocked. A lost master password cannot be recovered.
+## Build and install on Android
 
-Validation errors stay beside the relevant form and preserve the entered
-password so it can be corrected. Operational failures are shown separately.
+The supported Android artifact is an arm64 debug APK. With Android Studio's
+SDK, NDK `27.1.12297006`, JBR, and platform tools installed:
 
-## Persistence semantics
+```sh
+export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}"
+export ANDROID_HOME="$ANDROID_SDK_ROOT"
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_SDK_ROOT/ndk/27.1.12297006}"
+export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
+export PATH="$JAVA_HOME/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
 
-Creating a vault immediately persists its empty encrypted state. The desktop
-controller saves each credential add, update, and delete immediately. At the
-application-service boundary, mutations remain in memory until `Save` is
-called. A dirty vault refuses `Lock` with `ErrUnsavedChanges`; callers must
-either save it or explicitly call `DiscardAndLock`.
+make package-android
+apk="dist/PasswordManager-$(tr -d '[:space:]' < VERSION)-android-arm64-debug.apk"
+adb install -r "$apk"
+adb shell am start -W \
+  -n com.syntrope.passwordmanager/org.golang.app.GoNativeActivity
+```
 
-If an immediate credential save fails before publication, the desktop
-controller restores the last clean in-memory snapshot. The failed mutation is
-not left as a pending dirty copy and can be retried from the still-open editor.
-A durability-uncertain result is different: the requested primary is already
-visible and the committed result remains in the UI.
-
-Each open vault carries an opaque SHA-256 revision of its exact ciphertext.
-All file-store operations take one persistent, root-scoped operating-system
-file lock. Writes reload the primary and compare its revision before
-publishing. A stale writer receives `storage.ErrConcurrentModification` and
-keeps its in-memory state dirty. For cooperative `FileStore` clients, the lock
-name does not depend on a vault filename, so case or Unicode spelling aliases
-cannot select different locks. Active same-user/root lock-path tampering is
-outside the threat model described in [SECURITY.md](SECURITY.md). There is no
-process-global lock registry.
-
-Saving first publishes the previous valid ciphertext as
-`<vault name>.backup`, then atomically replaces the primary file. Errors before
-publication leave the primary unchanged. `storage.ErrPartialPublication`
-means the backup was published but the primary was not.
-`storage.ErrDurabilityUncertain` means the requested primary is already
-visible and its returned revision is committed, but the final durability step
-failed.
-
-Changing the master password seals the vault twice with fresh nonces under the
-new session, then publishes those independent ciphertexts as backup and
-primary. After a successful change, neither file opens with the old password.
-If only the backup is published, the service keeps the old session because the
-old primary remains authoritative. If the primary is published but final
-durability reports an error, the service adopts the new session and revision.
-
-The Security & backup screen shows the exact local backup path. The backup is
-encrypted and normally represents the previous saved revision; it is not a
-password-reset mechanism.
-
-See [SECURITY.md](SECURITY.md) for the filesystem threat model, platform
-guarantees, size limits, and memory-erasure limitations.
+The packaging script runs targeted tests, installs the pinned Fyne packaging
+CLI, builds from an isolated source snapshot, verifies the APK signature and
+manifest, compiles the Java biometric bridge into `classes2.dex`, re-signs
+with the same gomobile debug certificate as 0.1.0 so the update installs over
+an existing copy, refuses any permission other than `USE_BIOMETRIC`, and
+publishes the artifact only after those checks pass. See
+[Android build how-to](docs/HOW_TO.md#package-install-and-inspect-the-android-build)
+for SDK requirements, log capture, and the exact security limitations.
 
 ## Development
 
 ```sh
-go test ./...
-go test -race ./...
+gofmt -w .
+go mod tidy
+go test -count=1 ./...
+go test -race -count=1 ./...
 go vet ./...
 go build ./cmd/password-manager
 ```
 
-For an isolated native GUI smoke test, use a fresh absolute QA directory. QA
-mode uses a separate application ID and exits cleanly after the requested
-duration:
+CI also runs pinned `staticcheck` and `govulncheck`, both PMV1 fuzz targets,
+native GUI builds on macOS, Linux, and Windows, and non-GUI cross-builds.
+
+For an isolated native smoke launch:
 
 ```sh
 qa_data_dir="$(mktemp -d)"
-EMBER_VAULT_QA_DATA_DIR="$qa_data_dir" \
-  EMBER_VAULT_QA_EXIT_AFTER=3s \
+PASSWORD_MANAGER_QA_DATA_DIR="$qa_data_dir" \
+  PASSWORD_MANAGER_QA_EXIT_AFTER=3s \
   go run ./cmd/password-manager
 ```
 
-Fyne's desktop driver uses CGO and native graphics/windowing libraries. A
-native macOS build works with the normal Go/Xcode command-line toolchain.
-Cross-compiling the GUI requires the target C compiler and Fyne platform
-toolchain; core non-UI packages remain ordinary Go packages and can be tested
-or cross-built independently.
+Both QA variables are required, the directory must be absolute, and the
+launcher refuses the production and fallback data directories.
 
-There is intentionally no custom application icon yet.
+## Documentation
+
+- [Getting started](docs/GETTING_STARTED.md) - build, run, and save a first
+  credential.
+- [How-to guide](docs/HOW_TO.md) - test, package and inspect Android/macOS
+  builds, back up, restore, change the master password, run isolated QA, and
+  troubleshoot.
+- [Architecture](docs/ARCHITECTURE.md) - boundaries, data flow, lifecycle,
+  and concurrency.
+- [Threat model](docs/THREAT_MODEL.md) - assets, actors, trust boundaries,
+  mitigations, and residual risks.
+- [Security reference](docs/SECURITY.md) - security properties, KDF limits,
+  clipboard and locking behavior, and reporting.
+- [PMV1 vault format](docs/VAULT_FORMAT.md) - exact binary layout,
+  validation, errors, and compatibility fixture.
+- [Acoustic alert protocol](docs/ACOUSTIC_ALERT_PROTOCOL.md) - exact PMA1
+  record, FSK framing, listener contract, and replay requirements.
+- [Rules for coding agents](docs/AI_RULES.md) - security invariants and
+  review gates for future changes.
+- [Security policy](SECURITY.md) - short reporting and support summary.
+
+## Known limitations
+
+The minimum desktop content size is 640x560; Android uses a separate phone
+layout. Clipboard owners, same-user malware, debuggers, keyloggers, screen
+capture on Android/Linux, and privileged processes remain outside the
+protection boundary. Go `string` values cannot be reliably zeroized. Windows
+directory ACL hardening and directory flush durability are not implemented.
+Duress access is intended to make an on-screen unlock believable; the second
+encrypted file is detectable by filesystem inspection and is not a hidden
+volume or a guarantee of plausible deniability. Acoustic alert playback is
+audible and best effort. On Android, explicit in-app **Lock** is the reliable
+initiation path while the process is alive; Home/app-switch never emits, a
+later stopped callback is best effort, and force-stop cannot be handled.
+Oto/Oboe is packaged, but no Android speaker-to-microphone hardware result is
+claimed. Playback can also be defeated by mute, headphones or Bluetooth
+routing, noise, receiver state, crash, or power loss, and it does not
+authenticate the sender or notify arbitrary nearby devices.
+See the [threat model](docs/THREAT_MODEL.md) for the full boundary.

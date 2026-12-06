@@ -7,100 +7,172 @@ import (
 	"fyne.io/fyne/v2/theme"
 )
 
-// AtelierTheme is a restrained dark theme: ink surfaces, parchment text, and
-// a single warm copper accent. Fonts and icons delegate to Fyne's packaged
-// resources so desktop builds have no external font dependency.
+// AtelierTheme is a restrained dark theme built from a selectable Palette.
+//
+// Every surface is derived from the palette's base tint and accent rather than
+// hard-coded, so adding a scheme cannot accidentally break contrast. Fonts and
+// icons delegate to Fyne's packaged resources, so desktop builds carry no
+// external font dependency.
+//
+// Panels are deliberately translucent: they sit above a gradient backdrop and
+// let it show through, which is what gives the window depth. Note that this is
+// in-window translucency. Fyne's Window API exposes no transparency, vibrancy,
+// or backdrop-blur hook, so a true frosted-glass window showing the desktop
+// behind the app is not achievable without bypassing the toolkit.
 type AtelierTheme struct {
-	base fyne.Theme
+	base    fyne.Theme
+	palette Palette
 }
 
 var _ fyne.Theme = (*AtelierTheme)(nil)
 
-// NewAtelierTheme returns the password manager desktop theme.
+// NewAtelierTheme returns the desktop theme using the default palette.
 func NewAtelierTheme() fyne.Theme {
-	return &AtelierTheme{base: theme.DefaultTheme()}
+	return NewAtelierThemeWithPalette(DefaultPalette())
 }
 
+// NewAtelierThemeWithPalette returns the desktop theme for a chosen scheme.
+func NewAtelierThemeWithPalette(palette Palette) fyne.Theme {
+	return &AtelierTheme{base: theme.DefaultTheme(), palette: palette}
+}
+
+// Palette reports the scheme this theme was built from.
+func (atelier *AtelierTheme) Palette() Palette { return atelier.palette }
+
+// Color implements fyne.Theme, deriving every surface from the palette.
 func (atelier *AtelierTheme) Color(
 	name fyne.ThemeColorName,
 	variant fyne.ThemeVariant,
 ) color.Color {
+	palette := atelier.palette
 	switch name {
 	case theme.ColorNameBackground:
-		return color.NRGBA{R: 20, G: 19, B: 18, A: 255}
+		// Transparent: the gradient backdrop behind the content is the
+		// window's visible base, and panels layer translucently over it.
+		return color.NRGBA{}
 	case theme.ColorNameHeaderBackground:
-		return color.NRGBA{R: 25, G: 23, B: 21, A: 255}
-	case theme.ColorNameMenuBackground,
-		theme.ColorNameOverlayBackground:
-		return color.NRGBA{R: 31, G: 29, B: 26, A: 252}
+		return palette.lift(0.05, 210)
+	case theme.ColorNameMenuBackground:
+		return palette.lift(0.06, 246)
+	case theme.ColorNameOverlayBackground:
+		return palette.lift(0.05, 243)
 	case theme.ColorNameButton:
-		return color.NRGBA{R: 45, G: 41, B: 36, A: 255}
+		return palette.lift(0.10, 168)
 	case theme.ColorNameDisabledButton:
-		return color.NRGBA{R: 37, G: 35, B: 32, A: 255}
+		return palette.lift(0.06, 120)
 	case theme.ColorNameInputBackground:
-		return color.NRGBA{R: 27, G: 26, B: 24, A: 255}
-	case theme.ColorNameInputBorder,
-		theme.ColorNameSeparator,
+		// Translucent white rather than a palette tint: see glass. Every
+		// widget that reads as a field routes through this one name — entries,
+		// selects, checkboxes, radio marks, slider tracks — so they all lift
+		// off their panel together and stay consistent across palettes.
+		//
+		// The alpha is deliberately low. It has to clear the panel underneath
+		// by enough to be seen (the old tint cleared it by one 8-bit level,
+		// which is why fields vanished) without out-ranking a button, which
+		// sits at roughly the same distance above the same panel.
+		return glass(22)
+	case theme.ColorNameInputBorder:
+		// Kept a step above the fill so the edge of a field is still visible
+		// now that the fill itself is lighter.
+		return glass(52)
+	case theme.ColorNameSeparator,
 		theme.ColorNameInnerWindowBorder:
-		return color.NRGBA{R: 81, G: 73, B: 63, A: 255}
+		return palette.lift(0.22, 128)
 	case theme.ColorNameForeground:
-		return color.NRGBA{R: 238, G: 229, B: 209, A: 255}
+		return palette.Text
 	case theme.ColorNameDisabled,
 		theme.ColorNamePlaceHolder:
-		return color.NRGBA{R: 154, G: 145, B: 129, A: 255}
+		return palette.lift(0.55, 255)
 	case theme.ColorNamePrimary,
 		theme.ColorNameHyperlink:
-		return color.NRGBA{R: 190, G: 126, B: 66, A: 255}
+		return palette.Accent
 	case theme.ColorNameForegroundOnPrimary:
-		return color.NRGBA{R: 25, G: 20, B: 15, A: 255}
-	case theme.ColorNameFocus,
-		theme.ColorNameSelection:
-		return color.NRGBA{R: 138, G: 89, B: 47, A: 210}
+		return palette.OnAccent
+	case theme.ColorNameFocus:
+		return palette.tint(0.62, 190)
+	case theme.ColorNameSelection:
+		// Selection is deliberately quieter than focus. It is what paints the
+		// whole of a selected list row, and the design marks that row with a
+		// barely-lifted neutral surface, not a block of accent — the accent is
+		// already carrying the primary button, the active category, and the
+		// brand mark on the same screen.
+		return palette.tint(0.30, 130)
 	case theme.ColorNameHover:
-		return color.NRGBA{R: 70, G: 60, B: 49, A: 180}
+		return palette.tint(0.28, 150)
 	case theme.ColorNamePressed:
-		return color.NRGBA{R: 102, G: 68, B: 39, A: 220}
+		return palette.tint(0.78, 200)
 	case theme.ColorNameShadow:
-		return color.NRGBA{R: 0, G: 0, B: 0, A: 150}
+		return color.NRGBA{R: 0, G: 0, B: 0, A: 140}
+	// The three semantic hues come from the design rather than from the
+	// palette: they say what a thing is, not what the app looks like, so a
+	// scheme change must not turn "destructive" a different colour.
 	case theme.ColorNameWarning:
-		return color.NRGBA{R: 222, G: 164, B: 83, A: 255}
+		return warningColor
 	case theme.ColorNameError:
-		return color.NRGBA{R: 201, G: 92, B: 78, A: 255}
+		return dangerColor
 	case theme.ColorNameSuccess:
-		return color.NRGBA{R: 118, G: 165, B: 117, A: 255}
+		return successColor
+	// Design tiers Fyne has no name for. A re-flowing text takes its colour
+	// from a theme name rather than from a value, so the tiers that used to be
+	// passed straight to canvas.Text are registered here instead. See
+	// text_flow.go.
+	case colorNameMuted:
+		return palette.textMuted()
+	case colorNameSecondary:
+		return palette.textSecondary()
 	default:
 		return atelier.base.Color(name, variant)
 	}
 }
 
+// Font implements fyne.Theme by delegating to the base theme, so the app
+// ships no font resources of its own.
 func (atelier *AtelierTheme) Font(style fyne.TextStyle) fyne.Resource {
 	return atelier.base.Font(style)
 }
 
+// Icon implements fyne.Theme by delegating to the base theme's packaged
+// icon set.
 func (atelier *AtelierTheme) Icon(name fyne.ThemeIconName) fyne.Resource {
 	return atelier.base.Icon(name)
 }
 
+// Size implements fyne.Theme.
+//
+// InnerPadding is what controls button height: Fyne adds it above and below
+// the label. The previous value of 12 produced noticeably chunky toolbar
+// buttons, so it is tightened here and vertical breathing room now comes from
+// layout spacing, where it can be applied selectively instead of to every
+// control.
 func (atelier *AtelierTheme) Size(name fyne.ThemeSizeName) float32 {
 	switch name {
 	case theme.SizeNamePadding:
-		return 8
+		return 7
 	case theme.SizeNameInnerPadding:
-		return 12
+		return 7
 	case theme.SizeNameText:
-		return 16
+		return textSizeBody
 	case theme.SizeNameHeadingText:
-		return 25
+		return textSizeTitle
 	case theme.SizeNameSubHeadingText:
-		return 18
+		return 17
 	case theme.SizeNameCaptionText:
-		return 13
+		return textSizeCaption
+	// The type sizes a re-flowing text needs by name; see text_flow.go.
+	case sizeNameSmallText:
+		return textSizeSmall
+	case sizeNameNoticeText:
+		return textSizeSmall + 1
+	case sizeNameSecretText:
+		return textSizeSecret
+	case sizeNameLeadText:
+		return textSizeLead
 	case theme.SizeNameInputRadius,
 		theme.SizeNameButtonRadius:
-		return 5
+		return radiusInput
 	case theme.SizeNameCardRadius,
 		theme.SizeNameDialogRadius:
-		return 8
+		return radiusCard
 	case theme.SizeNameSeparatorThickness:
 		return 1
 	default:

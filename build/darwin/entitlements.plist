@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements required for Touch ID unlock.
+
+  These are applied ONLY when signing with a real Apple Developer ID, via:
+
+      SIGNING_IDENTITY="Developer ID Application: ... (TEAMID)" \
+        build/darwin/package.sh
+
+  They must NOT be applied to an ad-hoc signature. macOS kills an ad-hoc signed
+  binary that declares keychain-access-groups, so the default ad-hoc build
+  deliberately ships without them and Touch ID reports itself unavailable.
+  See docs/adr/0013-biometric-unlock.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>$(AppIdentifierPrefix)com.syntrope.passwordmanager</string>
+  </array>
+
+  <!-- Hardened runtime is required for notarization. The vault is a local
+       file store, so no network, camera, microphone, or automation
+       entitlements are requested. -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <false/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <false/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <false/>
+</dict>
+</plist>

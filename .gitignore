@@ -18,3 +18,18 @@ coverage.out
 .idea/
 .vscode/
 
+
+# Packaging output and locally installed build tools
+/dist/
+/.tools/
+*.app/
+*.dmg
+
+# Generated Windows resource objects and their PNG sources. The Go linker
+# picks up *_windows_amd64.syso automatically, so it must never be stale.
+*.syso
+/winres/icons/
+.gstack/
+
+# Local build of the desktop binary
+/password-manager

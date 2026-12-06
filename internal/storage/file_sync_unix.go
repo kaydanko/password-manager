@@ -13,7 +13,7 @@ func syncRootDirectory(root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	defer directory.Close()
+	defer func() { _ = directory.Close() }()
 	err = directory.Sync()
 	if errors.Is(err, syscall.EINVAL) ||
 		errors.Is(err, syscall.ENOTSUP) ||

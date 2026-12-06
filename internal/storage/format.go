@@ -14,14 +14,18 @@ const (
 	// Magic identifies the first password-manager vault container family.
 	Magic = "PMV1"
 
+	// FormatVersion is the PMV1 container version this build writes and is
+	// the only version it accepts. A higher value is reported as unsupported
+	// rather than malformed.
 	FormatVersion uint8 = 1
 
 	// kdfArgon2idV13 identifies Argon2id using Argon2 version 0x13 (v1.3).
 	kdfArgon2idV13          uint8 = 1
 	cipherXChaCha20Poly1305 uint8 = 1
 	fixedHeaderLength             = 24
-	MaxPlaintextLength            = 64 * 1024 * 1024
-	maxCiphertextLength           = MaxPlaintextLength + cryptography.XChaCha20Poly1305Overhead
+	// MaxPlaintextLength caps the vault JSON a container may carry.
+	MaxPlaintextLength  = 64 * 1024 * 1024
+	maxCiphertextLength = MaxPlaintextLength + cryptography.XChaCha20Poly1305Overhead
 	// MaxContainerLength is the largest structurally valid PMV1 file. File
 	// readers use it to reject oversized input before allocating a buffer.
 	MaxContainerLength = fixedHeaderLength +
@@ -31,7 +35,13 @@ const (
 )
 
 var (
-	ErrInvalidFormat      = errors.New("invalid vault format")
+	// ErrInvalidFormat means the container was malformed: bad magic, version
+	// zero, an unknown algorithm identifier, non-zero flags, an out-of-range
+	// length, truncation, or trailing bytes.
+	ErrInvalidFormat = errors.New("invalid vault format")
+	// ErrUnsupportedVersion means the container declared a format version
+	// newer than this build understands. Keeping it distinct from
+	// ErrInvalidFormat lets the UI say "newer file" instead of "damaged".
 	ErrUnsupportedVersion = errors.New("unsupported vault format version")
 )
 

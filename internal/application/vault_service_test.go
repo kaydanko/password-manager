@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -241,6 +242,144 @@ func TestVaultServiceLifecycleCRUDSaveReopenAndPasswordChange(t *testing.T) {
 	}
 }
 
+// TestVaultServiceResetReplacesAnUnopenableVault covers the forgotten-password
+// path end to end against real files: the old ciphertext and its backup are
+// gone, the old password opens nothing, and the new empty vault works.
+func TestVaultServiceResetReplacesAnUnopenableVault(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "vaults")
+	fileStore, err := storage.NewFileStore(rootPath)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	t.Cleanup(func() { _ = fileStore.Close() })
+
+	service := NewVaultServiceWithClock(fileStore, newTestClock().Now)
+	if err := service.Create(
+		"vault.pmv",
+		[]byte("forgotten password"),
+	); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := service.AddCredential(domain.Credential{
+		Title:    "Mail",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("AddCredential: %v", err)
+	}
+	if err := service.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+
+	if err := service.Reset(
+		"vault.pmv",
+		[]byte("replacement password"),
+	); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+
+	credentials, err := service.Credentials()
+	if err != nil {
+		t.Fatalf("Credentials: %v", err)
+	}
+	if len(credentials) != 0 {
+		t.Fatalf("reset vault holds %d credentials, want 0", len(credentials))
+	}
+	if _, err := os.Lstat(
+		filepath.Join(rootPath, "vault.pmv.backup"),
+	); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("backup Lstat error = %v, want not found", err)
+	}
+
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock after reset: %v", err)
+	}
+	if err := service.Open(
+		"vault.pmv",
+		[]byte("forgotten password"),
+	); !errors.Is(err, ErrAuthentication) {
+		t.Fatalf("Open(old password) error = %v, want %v",
+			err, ErrAuthentication)
+	}
+	if err := service.Open(
+		"vault.pmv",
+		[]byte("replacement password"),
+	); err != nil {
+		t.Fatalf("Open(new password): %v", err)
+	}
+}
+
+// TestVaultServiceResetRefusesToActOnAnUnlockedVault keeps the destructive
+// call out of the running app: erasure is only ever reached from the unlock
+// screen, and an unlocked vault means the password was not forgotten at all.
+func TestVaultServiceResetRefusesToActOnAnUnlockedVault(t *testing.T) {
+	store := newMemoryStore()
+	service := NewVaultServiceWithClock(store, newTestClock().Now)
+	if err := service.Create("vault.pmv", []byte("password")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if err := service.Reset(
+		"vault.pmv",
+		[]byte("replacement"),
+	); !errors.Is(err, ErrVaultAlreadyUnlocked) {
+		t.Fatalf("Reset while unlocked error = %v, want %v",
+			err, ErrVaultAlreadyUnlocked)
+	}
+	if err := service.Reset("vault.pmv", nil); !errors.Is(
+		err, ErrVaultAlreadyUnlocked,
+	) {
+		t.Fatalf("Reset(empty password) error = %v", err)
+	}
+
+	service.DiscardAndLock()
+	if err := service.Reset("vault.pmv", nil); !errors.Is(
+		err, ErrInvalidMasterPassword,
+	) {
+		t.Fatalf("Reset(empty password) error = %v, want %v",
+			err, ErrInvalidMasterPassword)
+	}
+	if _, exists := store.files["vault.pmv"]; !exists {
+		t.Fatal("a rejected reset still erased the vault")
+	}
+}
+
+// TestVaultServiceResetLeavesTheServiceLockedWhenCreationFails documents the
+// one-way step in the flow: the old vault is already gone, so a failure must
+// leave a clean locked service rather than a half-open one.
+func TestVaultServiceResetLeavesTheServiceLockedWhenCreationFails(
+	t *testing.T,
+) {
+	store := newMemoryStore()
+	service := NewVaultServiceWithClock(store, newTestClock().Now)
+	if err := service.Create("vault.pmv", []byte("password")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	service.DiscardAndLock()
+
+	failure := errors.New("erasure failed")
+	store.setDestroyError(failure)
+	if err := service.Reset(
+		"vault.pmv",
+		[]byte("replacement"),
+	); !errors.Is(err, failure) {
+		t.Fatalf("Reset error = %v, want %v", err, failure)
+	}
+	if state := service.State(); state != domain.VaultLocked {
+		t.Fatalf("state after failed reset = %v, want locked", state)
+	}
+	if _, exists := store.files["vault.pmv"]; !exists {
+		t.Fatal("a failed erasure still removed the vault")
+	}
+
+	// The vault the user could not open is still exactly as it was.
+	if err := service.Open("vault.pmv", []byte("password")); err != nil {
+		t.Fatalf("Open after failed reset: %v", err)
+	}
+}
+
 func TestVaultServiceChangeMasterPasswordRollsBackOnFilesystemWriteFailure(
 	t *testing.T,
 ) {
@@ -450,6 +589,114 @@ func TestVaultServiceRejectsAuthenticatedInvalidVaultJSON(t *testing.T) {
 	}
 	if state := service.State(); state != domain.VaultClosed {
 		t.Fatalf("State after invalid Open = %v, want VaultClosed", state)
+	}
+}
+
+// openSealedJSON authenticates arbitrary plaintext JSON as a vault so tests
+// can exercise the post-decryption schema contract directly.
+func openSealedJSON(t *testing.T, plaintext string) error {
+	t.Helper()
+	store := newMemoryStore()
+	container, err := storage.Seal([]byte(plaintext), []byte("password"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	store.files["schema.pmv"] = container
+	return NewVaultService(store).Open("schema.pmv", []byte("password"))
+}
+
+func TestVaultServiceRejectsJSONOutsideDocumentedSchema(t *testing.T) {
+	const validID = "0123456789abcdef0123456789abcdef"
+	credential := `{"id":"` + validID + `","title":"Entry",` +
+		`"username":"","password":"secret","url":"","notes":"","tags":[],` +
+		`"created_at":"2026-01-01T00:00:00Z",` +
+		`"updated_at":"2026-01-01T00:00:00Z"}`
+	vaultWith := func(credentialJSON string) string {
+		return `{"version":1,"credentials":[` + credentialJSON + `],` +
+			`"created_at":"2026-01-01T00:00:00Z",` +
+			`"updated_at":"2026-01-01T00:00:00Z"}`
+	}
+
+	testCases := []struct {
+		name      string
+		plaintext string
+		wantOpen  bool
+	}{
+		{
+			name:      "documented schema opens",
+			plaintext: vaultWith(credential),
+			wantOpen:  true,
+		},
+		{
+			name: "unknown vault field",
+			plaintext: `{"version":1,"credentials":[],` +
+				`"created_at":"2026-01-01T00:00:00Z",` +
+				`"updated_at":"2026-01-01T00:00:00Z",` +
+				`"exfiltrate":"https://attacker.example"}`,
+		},
+		{
+			name: "unknown credential field",
+			plaintext: vaultWith(
+				`{"id":"` + validID + `","title":"Entry","password":"secret",` +
+					`"created_at":"2026-01-01T00:00:00Z",` +
+					`"updated_at":"2026-01-01T00:00:00Z","totp":"seed"}`,
+			),
+		},
+		{
+			name:      "trailing JSON data",
+			plaintext: vaultWith(credential) + `{"version":1}`,
+		},
+		{
+			name: "non-hex credential ID",
+			plaintext: vaultWith(
+				strings.Replace(credential, validID, "../../etc/passwd", 1),
+			),
+		},
+		{
+			name: "short credential ID",
+			plaintext: vaultWith(
+				strings.Replace(credential, validID, "abc123", 1),
+			),
+		},
+		{
+			name: "uppercase credential ID",
+			plaintext: vaultWith(
+				strings.Replace(credential, validID, strings.ToUpper(validID), 1),
+			),
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := openSealedJSON(t, testCase.plaintext)
+			if testCase.wantOpen {
+				if err != nil {
+					t.Fatalf("Open(documented schema) = %v, want nil", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidVaultData) {
+				t.Fatalf("Open = %v, want ErrInvalidVaultData", err)
+			}
+		})
+	}
+}
+
+func TestVaultServiceGeneratesDocumentedCredentialIDs(t *testing.T) {
+	service := NewVaultServiceWithClock(newMemoryStore(), newTestClock().Now)
+	if err := service.Create("vault.pmv", []byte("password")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	added, err := service.AddCredential(domain.Credential{
+		Title:    "Entry",
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatalf("AddCredential: %v", err)
+	}
+	if err := validateCredentialID(added.ID); err != nil {
+		t.Fatalf("generated ID %q rejected by its own contract: %v",
+			added.ID, err)
 	}
 }
 
@@ -664,7 +911,6 @@ func TestVaultServiceConcurrentAccess(t *testing.T) {
 	var wait sync.WaitGroup
 	errorsChannel := make(chan error, credentialCount*2)
 	for index := 0; index < credentialCount; index++ {
-		index := index
 		wait.Add(2)
 		go func() {
 			defer wait.Done()
@@ -725,6 +971,7 @@ type memoryStore struct {
 	saveErr                 error
 	replaceBeforePrimaryErr error
 	replaceAfterCommitErr   error
+	destroyErr              error
 }
 
 func newMemoryStore() *memoryStore {
@@ -804,6 +1051,23 @@ func (store *memoryStore) ReplacePassword(
 	return revision, store.replaceAfterCommitErr
 }
 
+func (store *memoryStore) Destroy(name string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.destroyErr != nil {
+		return store.destroyErr
+	}
+	delete(store.files, name)
+	delete(store.files, name+".backup")
+	return nil
+}
+
+func (store *memoryStore) setDestroyError(err error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.destroyErr = err
+}
+
 func (store *memoryStore) setSaveError(err error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -820,4 +1084,115 @@ func (store *memoryStore) setReplaceBeforePrimaryError(err error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.replaceBeforePrimaryErr = err
+}
+
+// TestBiometricVaultKeyRoundTripAndInvalidation covers the security contract
+// behind Touch ID unlock: an exported vault key reopens the vault without the
+// master password, and a master-password change invalidates it automatically
+// because the new session uses a fresh salt.
+func TestBiometricVaultKeyRoundTripAndInvalidation(t *testing.T) {
+	service := NewVaultServiceWithClock(newMemoryStore(), newTestClock().Now)
+	if err := service.Create("vault.pmv", []byte("original password")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := service.AddCredential(domain.Credential{
+		Title:    "Mail",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("AddCredential: %v", err)
+	}
+	if err := service.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	enrolledKey, err := service.ExportVaultKey()
+	if err != nil {
+		t.Fatalf("ExportVaultKey: %v", err)
+	}
+	if len(enrolledKey) != 32 {
+		t.Fatalf("exported key length = %d, want 32", len(enrolledKey))
+	}
+
+	// The exported value must be a derived key, never the master password.
+	if bytes.Contains(enrolledKey, []byte("original password")) {
+		t.Fatal("exported key contains the master password")
+	}
+
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	if err := service.OpenWithVaultKey("vault.pmv", enrolledKey); err != nil {
+		t.Fatalf("OpenWithVaultKey: %v", err)
+	}
+	credentials, err := service.Credentials()
+	if err != nil {
+		t.Fatalf("Credentials: %v", err)
+	}
+	if len(credentials) != 1 || credentials[0].Password != "secret" {
+		t.Fatalf("biometric unlock returned %#v", credentials)
+	}
+
+	// Changing the master password derives a new salt, so the enrolled key
+	// must stop working. This is what makes a stale keychain entry harmless.
+	if err := service.ChangeMasterPassword([]byte("replacement password")); err != nil {
+		t.Fatalf("ChangeMasterPassword: %v", err)
+	}
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock after change: %v", err)
+	}
+	if err := service.OpenWithVaultKey(
+		"vault.pmv",
+		enrolledKey,
+	); !errors.Is(err, storage.ErrAuthentication) {
+		t.Fatalf(
+			"OpenWithVaultKey(stale key) error = %v, want ErrAuthentication",
+			err,
+		)
+	}
+	if state := service.State(); state == domain.VaultUnlocked {
+		t.Fatal("stale biometric key unlocked the vault")
+	}
+
+	// The new session exports a key that does work.
+	if err := service.Open("vault.pmv", []byte("replacement password")); err != nil {
+		t.Fatalf("Open(new password): %v", err)
+	}
+	rotatedKey, err := service.ExportVaultKey()
+	if err != nil {
+		t.Fatalf("ExportVaultKey after rotation: %v", err)
+	}
+	if bytes.Equal(rotatedKey, enrolledKey) {
+		t.Fatal("rotated vault key equals the pre-rotation key")
+	}
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	if err := service.OpenWithVaultKey("vault.pmv", rotatedKey); err != nil {
+		t.Fatalf("OpenWithVaultKey(rotated): %v", err)
+	}
+}
+
+// TestExportVaultKeyRequiresUnlockedVault ensures key material cannot be
+// pulled out of a locked service.
+func TestExportVaultKeyRequiresUnlockedVault(t *testing.T) {
+	service := NewVaultServiceWithClock(newMemoryStore(), newTestClock().Now)
+	if _, err := service.ExportVaultKey(); !errors.Is(
+		err,
+		ErrVaultNotUnlocked,
+	) {
+		t.Fatalf("ExportVaultKey while closed = %v, want ErrVaultNotUnlocked", err)
+	}
+
+	if err := service.Create("vault.pmv", []byte("password")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := service.Lock(); err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	if _, err := service.ExportVaultKey(); !errors.Is(
+		err,
+		ErrVaultNotUnlocked,
+	) {
+		t.Fatalf("ExportVaultKey while locked = %v, want ErrVaultNotUnlocked", err)
+	}
 }

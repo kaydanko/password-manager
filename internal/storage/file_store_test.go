@@ -106,7 +106,6 @@ func TestFileStoreRejectsUnsafeNames(t *testing.T) {
 		"vault\x00.pmv",
 	}
 	for _, name := range unsafeNames {
-		name := name
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := store.Load(name); !errors.Is(err, ErrUnsafeVaultPath) {
 				t.Fatalf("Load(%q) error = %v, want ErrUnsafeVaultPath", name, err)
@@ -747,6 +746,135 @@ func assertStoredCiphertext(
 	}
 	if bytes.Contains(stored, []byte(plaintextMarker)) {
 		t.Fatalf("%s contains plaintext marker", name)
+	}
+}
+
+// TestFileStoreDestroyRemovesVaultAndBackup covers the only exit from a
+// forgotten master password. The container cannot be decrypted without it, so
+// the name must become free for a new vault — and the backup, which is
+// protected by the same lost password, must go with it.
+func TestFileStoreDestroyRemovesVaultAndBackup(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "private", "vaults")
+	store, err := NewFileStore(rootPath)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	first := sealTestContainer(
+		t,
+		[]byte(`{"revision":1}`),
+		[]byte("forgotten password"),
+	)
+	second := sealTestContainer(
+		t,
+		[]byte(`{"revision":2}`),
+		[]byte("forgotten password"),
+	)
+	revision, err := store.Create("personal.pmv", first)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := store.Save("personal.pmv", second, revision); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	if err := store.Destroy("personal.pmv"); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	for _, name := range []string{
+		"personal.pmv",
+		"personal.pmv.backup",
+	} {
+		if _, err := os.Lstat(
+			filepath.Join(rootPath, name),
+		); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s Lstat error = %v, want not found", name, err)
+		}
+	}
+	if _, _, err := store.Load("personal.pmv"); !errors.Is(
+		err, ErrVaultNotFound,
+	) {
+		t.Fatalf("Load after Destroy error = %v, want %v", err, ErrVaultNotFound)
+	}
+	assertNoTemporaryFiles(t, rootPath)
+
+	// Destroying what is already gone is the state the caller asked for, not
+	// an error: a half-finished earlier reset must not block a new vault.
+	if err := store.Destroy("personal.pmv"); err != nil {
+		t.Fatalf("Destroy on a missing vault: %v", err)
+	}
+
+	const marker = "PLAINTEXT-MARKER-DO-NOT-STORE"
+	replacement := sealTestContainer(
+		t,
+		[]byte(`{"secret":"`+marker+`"}`),
+		[]byte("replacement password"),
+	)
+	if _, err := store.Create("personal.pmv", replacement); err != nil {
+		t.Fatalf("Create after Destroy: %v", err)
+	}
+	assertStoredCiphertext(t, rootPath, "personal.pmv", replacement, marker)
+}
+
+// TestFileStoreDestroyRejectsUnsafeNames keeps erasure inside the same path
+// rules as every other operation: it is the one call that deletes, so it must
+// never be reachable with a traversal, a device name, or a reserved internal
+// filename.
+func TestFileStoreDestroyRejectsUnsafeNames(t *testing.T) {
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	for _, name := range []string{
+		"../escape.pmv",
+		"nested/vault.pmv",
+		".pm-root.lock",
+		"personal.pmv.backup",
+		"",
+	} {
+		if err := store.Destroy(name); !errors.Is(err, ErrUnsafeVaultPath) {
+			t.Fatalf("Destroy(%q) error = %v, want %v",
+				name, err, ErrUnsafeVaultPath)
+		}
+	}
+}
+
+// TestFileStoreDestroyRefusesSymbolicLinks mirrors the guard on every other
+// path: an attacker who can plant a symlink in the vault directory must not be
+// able to turn "erase my vault" into "delete that other file".
+func TestFileStoreDestroyRefusesSymbolicLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links require elevation on Windows")
+	}
+	rootPath := t.TempDir()
+	store, err := NewFileStore(rootPath)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	outside := filepath.Join(t.TempDir(), "elsewhere.pmv")
+	if err := os.WriteFile(outside, []byte("PMV1"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.Symlink(
+		outside,
+		filepath.Join(rootPath, "personal.pmv"),
+	); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if err := store.Destroy("personal.pmv"); !errors.Is(
+		err, ErrUnsafeVaultPath,
+	) {
+		t.Fatalf("Destroy through symlink error = %v, want %v",
+			err, ErrUnsafeVaultPath)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("linked file was removed: %v", err)
 	}
 }
 

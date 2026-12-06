@@ -3,8 +3,7 @@
 package application
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,21 +16,69 @@ import (
 	"passwordmanager/internal/storage"
 )
 
+// CurrentVaultVersion is the plaintext vault schema version this build
+// writes. A file declaring a higher version is reported as unsupported rather
+// than as corruption.
 const CurrentVaultVersion uint32 = 1
 
+const (
+	// credentialIDBytes is the 128-bit random credential identifier width.
+	credentialIDBytes = 16
+	// credentialIDHexLength is that identifier's lowercase hex encoding.
+	credentialIDHexLength = credentialIDBytes * 2
+)
+
+// Sentinel errors returned by VaultService. Callers compare with errors.Is
+// rather than by message, and the set is part of the package's contract.
 var (
-	ErrVaultNotUnlocked      = errors.New("vault is not unlocked")
-	ErrVaultAlreadyUnlocked  = errors.New("vault is already unlocked")
+	// ErrVaultNotUnlocked means the operation requires an unlocked vault.
+	ErrVaultNotUnlocked = errors.New("vault is not unlocked")
+	// ErrVaultAlreadyUnlocked means Create or Open was called on an already
+	// unlocked service.
+	ErrVaultAlreadyUnlocked = errors.New("vault is already unlocked")
+	// ErrInvalidMasterPassword means an empty master password was supplied.
 	ErrInvalidMasterPassword = errors.New(
 		"master password must not be empty",
 	)
-	ErrInvalidVaultData        = errors.New("invalid vault data")
+	// ErrInvalidVaultData means authenticated plaintext failed schema
+	// validation: bad JSON, unknown fields, a malformed credential ID, or
+	// timestamps out of order.
+	ErrInvalidVaultData = errors.New("invalid vault data")
+	// ErrUnsupportedVaultVersion means the vault was written by a newer
+	// build. It is deliberately distinct from corruption.
 	ErrUnsupportedVaultVersion = errors.New(
 		"unsupported vault data version",
 	)
-	ErrInvalidCredential  = errors.New("invalid credential")
+	// ErrInvalidCredential means a credential failed input validation.
+	ErrInvalidCredential = errors.New("invalid credential")
+	// ErrCredentialNotFound means no credential matched the supplied ID.
 	ErrCredentialNotFound = errors.New("credential not found")
-	ErrUnsavedChanges     = errors.New("vault has unsaved changes")
+	// ErrUnsavedChanges means Lock was refused because it would have
+	// discarded in-memory changes. Save or call DiscardAndLock explicitly.
+	ErrUnsavedChanges = errors.New("vault has unsaved changes")
+	// ErrAuthentication means the supplied master password or vault key did
+	// not authenticate the container. It is re-exported from the storage
+	// layer so presentation code can recognize the case without importing
+	// storage, which the dependency rule forbids.
+	ErrAuthentication = storage.ErrAuthentication
+	// ErrDuressAlreadyConfigured means a secondary vault already exists. It
+	// must be opened and re-keyed rather than silently overwritten, because
+	// its user-edited credentials are durable data.
+	ErrDuressAlreadyConfigured = errors.New(
+		"a duress vault is already configured",
+	)
+	// ErrDuressPasswordConflict means the proposed password authenticates the
+	// other vault. Equal passwords would make the decoy path unreachable.
+	ErrDuressPasswordConflict = errors.New(
+		"duress and primary passwords must be different",
+	)
+	// ErrDuressUnavailable means an operation reserved for the primary vault
+	// was requested while the decoy vault is active.
+	ErrDuressUnavailable = errors.New(
+		"operation is unavailable for the active vault",
+	)
+	// ErrInvalidDuressSeed means the generated decoy data was incomplete.
+	ErrInvalidDuressSeed = errors.New("invalid duress vault seed")
 )
 
 // VaultStorage is the ciphertext-only persistence boundary used by
@@ -49,6 +96,7 @@ type VaultStorage interface {
 		backupContainer, primaryContainer []byte,
 		expected storage.Revision,
 	) (storage.Revision, error)
+	Destroy(name string) error
 }
 
 // Service describes the stateful vault operations exposed to callers.
@@ -58,14 +106,25 @@ type VaultStorage interface {
 // persists before adopting the new key session.
 type Service interface {
 	Create(name string, masterPassword []byte) error
+	Reset(name string, masterPassword []byte) error
 	Open(name string, masterPassword []byte) error
+	OpenWithVaultKey(name string, vaultKey []byte) error
+	ExportVaultKey() ([]byte, error)
 	Lock() error
 	DiscardAndLock()
 	IsDirty() bool
 	State() domain.VaultState
+	IsDuressSession() bool
+	PrepareDuressAlert(
+		recipientPublicKey, deviceID []byte,
+	) (DuressAlertRecords, error)
 	Save() error
 	RestoreSnapshot(snapshot domain.Vault) error
 	ChangeMasterPassword(newMasterPassword []byte) error
+	ConfigureDuressVault(
+		masterPassword []byte,
+		credentials []domain.Credential,
+	) error
 	AddCredential(credential domain.Credential) (domain.Credential, error)
 	UpdateCredential(credential domain.Credential) (domain.Credential, error)
 	DeleteCredential(id string) error
@@ -82,6 +141,8 @@ type VaultService struct {
 	now      func() time.Time
 	state    domain.VaultState
 	name     string
+	primary  string
+	duress   bool
 	vault    *domain.Vault
 	session  *storage.Session
 	revision storage.Revision
@@ -123,6 +184,15 @@ func (service *VaultService) IsDirty() bool {
 	return service.dirty
 }
 
+// IsDuressSession reports whether the currently unlocked state belongs to the
+// secondary vault. Presentation uses it only to remove controls that would
+// disclose the primary vault; ordinary vault content never receives a marker.
+func (service *VaultService) IsDuressSession() bool {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return service.state == domain.VaultUnlocked && service.duress
+}
+
 // Create persists and unlocks a new empty vault.
 func (service *VaultService) Create(
 	name string,
@@ -136,7 +206,46 @@ func (service *VaultService) Create(
 	if service.store == nil {
 		return fmt.Errorf("%w: storage is unavailable", ErrInvalidVaultData)
 	}
+	return service.createLocked(name, masterPassword)
+}
 
+// Reset permanently erases an existing vault and creates a new empty one under
+// masterPassword.
+//
+// It is the only way out of a forgotten master password. The vault key is
+// derived from that password and nothing else, so the stored credentials are
+// unreadable forever and are destroyed along with the file; callers must have
+// confirmed that loss with the user before calling this.
+//
+// Erasure and creation are not one atomic step. If the create half fails, the
+// old vault is already gone and the service stays locked, which is the same
+// state the user was in before: locked out, with a vault name now free for
+// another attempt.
+func (service *VaultService) Reset(
+	name string,
+	masterPassword []byte,
+) error {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if err := service.canOpenLocked(masterPassword); err != nil {
+		return err
+	}
+	if service.store == nil {
+		return fmt.Errorf("%w: storage is unavailable", ErrInvalidVaultData)
+	}
+	if err := service.store.Destroy(duressVaultName(name)); err != nil {
+		return err
+	}
+	if err := service.store.Destroy(name); err != nil {
+		return err
+	}
+	return service.createLocked(name, masterPassword)
+}
+
+func (service *VaultService) createLocked(
+	name string,
+	masterPassword []byte,
+) error {
 	session, err := storage.NewSession(masterPassword)
 	if err != nil {
 		return err
@@ -161,6 +270,8 @@ func (service *VaultService) Create(
 	}
 
 	service.name = name
+	service.primary = name
+	service.duress = false
 	service.vault = vault
 	service.session = session
 	service.revision = revision
@@ -183,20 +294,88 @@ func (service *VaultService) Open(
 		return fmt.Errorf("%w: storage is unavailable", ErrInvalidVaultData)
 	}
 
+	primary, primaryErr := service.openCandidateLocked(name, masterPassword)
+	decoyName := duressVaultName(name)
+	decoy, decoyErr := service.openCandidateLocked(
+		decoyName,
+		masterPassword,
+	)
+
+	// When a decoy exists, both containers are authenticated before selecting
+	// one. This keeps primary and duress unlock on the same two-KDF path and
+	// avoids a conspicuous timing difference at the unlock screen.
+	selected := primary
+	isDuress := false
+	if selected == nil &&
+		errors.Is(primaryErr, storage.ErrAuthentication) &&
+		decoy != nil {
+		selected = decoy
+		isDuress = true
+		decoy = nil
+	}
+	clearOpenedVault(decoy)
+	if selected == nil {
+		switch {
+		case primaryErr != nil &&
+			!errors.Is(primaryErr, storage.ErrAuthentication):
+			return primaryErr
+		case decoyErr != nil &&
+			!errors.Is(decoyErr, storage.ErrAuthentication) &&
+			!errors.Is(decoyErr, storage.ErrVaultNotFound):
+			return decoyErr
+		default:
+			return ErrAuthentication
+		}
+	}
+
+	service.name = selected.name
+	service.primary = name
+	service.duress = isDuress
+	service.vault = selected.vault
+	service.session = selected.session
+	service.revision = selected.revision
+	service.dirty = false
+	service.state = domain.VaultUnlocked
+	return nil
+}
+
+// OpenWithVaultKey unlocks a vault using a previously derived key retrieved
+// from OS biometric storage, without any key derivation.
+//
+// The key must match the salt and KDF parameters in the stored container. If
+// it does not — because the master password was changed elsewhere, or the file
+// was replaced — this fails with storage.ErrAuthentication exactly as a wrong
+// password would, and the caller must fall back to the master password.
+func (service *VaultService) OpenWithVaultKey(
+	name string,
+	vaultKey []byte,
+) error {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if service.state == domain.VaultUnlocked {
+		return ErrVaultAlreadyUnlocked
+	}
+	if len(vaultKey) == 0 {
+		return ErrInvalidMasterPassword
+	}
+	if service.store == nil {
+		return fmt.Errorf("%w: storage is unavailable", ErrInvalidVaultData)
+	}
+
 	container, revision, err := service.store.Load(name)
 	if err != nil {
 		return err
 	}
-	plaintext, session, err := storage.OpenSession(container, masterPassword)
+	plaintext, session, err := storage.OpenSessionWithKey(container, vaultKey)
 	if err != nil {
 		return err
 	}
 	defer wipe(plaintext)
 
 	var vault domain.Vault
-	if err := json.Unmarshal(plaintext, &vault); err != nil {
+	if err := decodeVaultJSON(plaintext, &vault); err != nil {
 		session.Clear()
-		return fmt.Errorf("%w: decode JSON", ErrInvalidVaultData)
+		return err
 	}
 	if err := validateVault(&vault); err != nil {
 		session.Clear()
@@ -207,12 +386,32 @@ func (service *VaultService) Open(
 	}
 
 	service.name = name
+	service.primary = name
+	service.duress = false
 	service.vault = &vault
 	service.session = session
 	service.revision = revision
 	service.dirty = false
 	service.state = domain.VaultUnlocked
 	return nil
+}
+
+// ExportVaultKey returns a copy of the unlocked session's derived vault key so
+// it can be enrolled into OS biometric storage. The caller must wipe it.
+//
+// This is the only path by which key material leaves the service, and it
+// exports the per-vault derived key, never the master password. See
+// docs/adr/0013-biometric-unlock.md.
+func (service *VaultService) ExportVaultKey() ([]byte, error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if err := service.requireUnlockedLocked(); err != nil {
+		return nil, err
+	}
+	if service.duress {
+		return nil, ErrDuressUnavailable
+	}
+	return service.session.ExportKey()
 }
 
 func (service *VaultService) canOpenLocked(masterPassword []byte) error {
@@ -326,6 +525,11 @@ func (service *VaultService) ChangeMasterPassword(
 	}
 	if len(newMasterPassword) == 0 {
 		return ErrInvalidMasterPassword
+	}
+	if err := service.ensurePasswordDoesNotOpenOtherVaultLocked(
+		newMasterPassword,
+	); err != nil {
+		return err
 	}
 
 	parameters, err := service.session.Parameters()
@@ -509,9 +713,12 @@ func (service *VaultService) Search(
 
 	needle := strings.ToLower(strings.TrimSpace(query))
 	results := make([]domain.Credential, 0)
-	for _, credential := range service.vault.Credentials {
+	// Index rather than range-by-value: a Credential carries plaintext, and
+	// each copy is another copy of a secret to reason about.
+	for index := range service.vault.Credentials {
+		credential := &service.vault.Credentials[index]
 		if needle == "" || credentialMatches(credential, needle) {
-			results = append(results, cloneCredential(credential))
+			results = append(results, cloneCredential(*credential))
 		}
 	}
 	return results, nil
@@ -545,24 +752,7 @@ func (service *VaultService) requireUnlockedLocked() error {
 }
 
 func (service *VaultService) uniqueIDLocked() (string, error) {
-	for attempt := 0; attempt < 16; attempt++ {
-		randomBytes := make([]byte, 16)
-		if _, err := rand.Read(randomBytes); err != nil {
-			return "", fmt.Errorf("generate credential ID: %w", err)
-		}
-		id := hex.EncodeToString(randomBytes)
-		found := false
-		for _, credential := range service.vault.Credentials {
-			if credential.ID == id {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return id, nil
-		}
-	}
-	return "", errors.New("generate credential ID: too many collisions")
+	return uniqueCredentialID(service.vault.Credentials)
 }
 
 func sealVault(
@@ -575,6 +765,43 @@ func sealVault(
 	}
 	defer wipe(plaintext)
 	return session.Seal(plaintext)
+}
+
+// decodeVaultJSON decodes exactly the documented v1 schema. Unknown fields
+// and trailing data are rejected so that the accepted input matches
+// docs/VAULT_FORMAT.md instead of silently discarding unrecognized content.
+func decodeVaultJSON(plaintext []byte, vault *domain.Vault) error {
+	decoder := json.NewDecoder(bytes.NewReader(plaintext))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(vault); err != nil {
+		return fmt.Errorf("%w: decode JSON", ErrInvalidVaultData)
+	}
+	if decoder.More() {
+		return fmt.Errorf("%w: trailing JSON data", ErrInvalidVaultData)
+	}
+	return nil
+}
+
+// validateCredentialID enforces the documented 128-bit lowercase-hex ID that
+// AddCredential generates, so a decoded vault cannot carry arbitrary IDs.
+func validateCredentialID(id string) error {
+	if id == "" {
+		return errors.New("credential ID is required")
+	}
+	if len(id) != credentialIDHexLength {
+		return errors.New("credential ID must be 32 lowercase hex characters")
+	}
+	for index := 0; index < len(id); index++ {
+		character := id[index]
+		isDigit := character >= '0' && character <= '9'
+		isLowerHex := character >= 'a' && character <= 'f'
+		if !isDigit && !isLowerHex {
+			return errors.New(
+				"credential ID must be 32 lowercase hex characters",
+			)
+		}
+	}
+	return nil
 }
 
 func validateVaultSize(vault *domain.Vault) error {
@@ -620,11 +847,8 @@ func validateVault(vault *domain.Vault) error {
 	ids := make(map[string]struct{}, len(vault.Credentials))
 	for index := range vault.Credentials {
 		credential := &vault.Credentials[index]
-		if credential.ID == "" {
-			return fmt.Errorf(
-				"%w: credential ID is required",
-				ErrInvalidVaultData,
-			)
+		if err := validateCredentialID(credential.ID); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidVaultData, err)
 		}
 		if _, exists := ids[credential.ID]; exists {
 			return fmt.Errorf(
@@ -634,7 +858,7 @@ func validateVault(vault *domain.Vault) error {
 		}
 		ids[credential.ID] = struct{}{}
 		if err := validateCredentialInput(*credential); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidVaultData, err)
+			return fmt.Errorf("%w: %w", ErrInvalidVaultData, err)
 		}
 		if credential.CreatedAt.IsZero() || credential.UpdatedAt.IsZero() {
 			return fmt.Errorf(
@@ -666,7 +890,7 @@ func validateCredentialInput(credential domain.Credential) error {
 }
 
 func credentialMatches(
-	credential domain.Credential,
+	credential *domain.Credential,
 	needle string,
 ) bool {
 	fields := []string{
@@ -696,8 +920,8 @@ func cloneCredentials(
 		return nil
 	}
 	cloned := make([]domain.Credential, len(credentials))
-	for index, credential := range credentials {
-		cloned[index] = cloneCredential(credential)
+	for index := range credentials {
+		cloned[index] = cloneCredential(credentials[index])
 	}
 	return cloned
 }
