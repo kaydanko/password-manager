@@ -2,8 +2,8 @@
 Icon = "assets/Icon.png"
 Name = "Password manager"
 ID = "com.syntrope.passwordmanager"
-Version = "0.2.0"
-Build = 2
+Version = "0.3.0"
+Build = 3
 
 [Migrations]
 fyneDo = true

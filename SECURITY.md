@@ -1,6 +1,6 @@
 # Security policy
 
-Password manager v0.2 is a local-first desktop application with an Android
+Password manager v0.3 is a local-first desktop application with an Android
 arm64 build. Its PMV1 vault uses Argon2id v1.3 and
 XChaCha20-Poly1305, but the project has not received an independent
 professional security audit. Do not treat it as audited software for
@@ -37,7 +37,7 @@ Non-sensitive hardening suggestions can use the normal issue tracker.
 
 ## Supported version
 
-Only the current v0.1 development line receives fixes. Use a patched Go
+Only the current v0.3 development line receives fixes. Use a patched Go
 toolchain, currently Go 1.26.5 or newer, when building from source.
 
 ## Detailed security documentation

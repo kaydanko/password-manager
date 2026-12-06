@@ -11,10 +11,17 @@ format**.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+Android 0.2.0 (versionCode 2) was an interim APK built from part of these
+changes and signed with the gomobile debug key; it was not released. 0.3.0
+(versionCode 3) carries all of them and is the first APK signed with the
+release key.
+
 ### Added
 
-- Biometric unlock on Android 11 and newer (Android build 0.2.0, versionCode
-  2). Off by default; when turned on, the vault's derived key, never the
+- Biometric unlock on Android 11 and newer (first in the interim 0.2.0
+  build). Off by default; when turned on, the vault's derived key, never the
   master password, is sealed by an Android Keystore key that works only after
   a strong fingerprint or face check (`BiometricPrompt`, `BIOMETRIC_STRONG`)
   and is destroyed when the phone's enrolled fingerprints or faces change.
@@ -243,5 +250,6 @@ network access, and no telemetry.
   master-password recovery.
 - Not independently audited.
 
-[Unreleased]: https://github.com/syntrope/password-manager/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/syntrope/password-manager/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/syntrope/password-manager/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/syntrope/password-manager/releases/tag/v0.1.0

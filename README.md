@@ -1,13 +1,13 @@
 # Password manager
 
 Password manager is a local-first password manager written in Go with a Fyne
-interface. Version 0.2.0 supports desktop use and an installable Android arm64
+interface. Version 0.3.0 supports desktop use and an installable Android arm64
 build. It keeps an authenticated primary vault and an optional encrypted
 decoy vault on the local device and does not require an account.
 
 ## Status
 
-Implemented in v0.2:
+Implemented in v0.3:
 
 - create, unlock, lock, and change the master password; a new master or
   duress password that dictionary and pattern guessing would find early is
