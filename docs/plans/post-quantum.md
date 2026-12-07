@@ -6,8 +6,9 @@ Status: phases 0 and 1 are implemented (AI rule 11, the quantum allowlist in
 `tests/architecture_test.go`, `build/releasesign` and
 [ADR-0021](../adr/0021-hybrid-post-quantum-release-signatures.md)). The
 release keys were generated on 2026-12-06 and their public halves are pinned
-in `build/releasesign/keys/`; no published release carries the signatures
-yet.
+in `build/releasesign/keys/`. Release 0.4.0 (2026-12-07, tag `v0.4.0`) is
+the first whose `SHA256SUMS` carries both signatures; the repository is
+still private, so only people with access can download and verify it.
 Phase 2 waits for Android tooling.
 
 ## Goal
