@@ -342,6 +342,6 @@ There is no cloud or peer sync, browser extension, secure import/export,
 general multi-vault selection, remote wipe, Android biometric unlock below
 Android 11, Android `FLAG_SECURE`, Play AAB pipeline,
 cross-platform hardware-backed key-storage guarantee, acoustic receiver
-application, or master-password recovery in v0.3.
+application, or master-password recovery in v0.4.
 Adding any of these changes trust boundaries and requires a new threat-model
 review.

@@ -11,6 +11,8 @@ format**.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Added
 
 - Post-quantum release signatures. `build/releasesign` signs `SHA256SUMS`
@@ -296,6 +298,7 @@ network access, and no telemetry.
   master-password recovery.
 - Not independently audited.
 
-[Unreleased]: https://github.com/syntrope/password-manager/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/syntrope/password-manager/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/syntrope/password-manager/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/syntrope/password-manager/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/syntrope/password-manager/releases/tag/v0.1.0

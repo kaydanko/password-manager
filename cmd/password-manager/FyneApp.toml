@@ -2,8 +2,8 @@
 Icon = "../../assets/Icon.png"
 Name = "Password manager"
 ID = "com.syntrope.passwordmanager"
-Version = "0.3.0"
-Build = 3
+Version = "0.4.0"
+Build = 4
 
 # The pinned Fyne v1.7.2 packager selects its aapt2 manifest compiler only
 # when adaptive-icon metadata is present. The legacy encoder does not know the
