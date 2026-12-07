@@ -401,8 +401,8 @@ to use the verified Go 1.26.5 floor. CI uses the latest patched stable Go
 release. Local verification with Go 1.26.3 found reachable standard-library
 advisories fixed in 1.26.4 and 1.26.5.
 
-`golang.org/x/image` is kept at v0.43.0 or newer to address reachable TIFF
-decoder advisories. CI pins `govulncheck` v1.10.0 and staticcheck 2026.2.2
+`golang.org/x/image` is kept at v0.48.0 or newer, which addresses the TIFF
+decoder advisories and the VP8L allocation advisory `GO-2026-6222`. CI pins `govulncheck` v1.10.0 and staticcheck 2026.2.2
 (`honnef.co/go/tools` v0.8.2). Analyzers built against an older Go cannot read
 newer toolchain export data or language versions: staticcheck 2026.1 and
 govulncheck v1.6.0 fail under Go 1.27, so the pins move with the Go release
@@ -425,6 +425,15 @@ Windows) plus two module findings: `GO-2026-4550` in circl v1.6.1 (fixed in
 v1.6.3) and four HTTP/2 advisories in `golang.org/x/net` v0.56.0 (fixed in
 v0.60.0). After updating both modules, the scan under Go 1.27.4 reports no
 reachable vulnerability for the app or `build/releasesign`.
+
+On 2026-12-07 a verbose scan under Go 1.27.4 still listed four findings that
+the code does not call. `GO-2026-6866` and `GO-2026-6860` are in
+`golang.org/x/net/html` v0.60.0, which Fyne's SVG loader imports only for
+`html/charset`; `GO-2026-6222` is in the `x/image` WebP decoder and
+`GO-2026-5932` is in `x/crypto/openpgp`, neither of which the app imports.
+Updating to `x/net` v0.63.0, `x/image` v0.48.0 and `x/crypto` v0.60.0 (with
+`x/sys` v0.50.0 and `x/text` v0.44.0) removed all four, and the verbose scan
+now reports no vulnerability at the symbol, package or module level.
 
 The local verification record on 2026-07-26 used Go 1.26.3 and
 `govulncheck` v1.6.0:

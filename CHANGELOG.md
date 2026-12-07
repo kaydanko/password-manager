@@ -31,6 +31,11 @@ format**.
   `golang.org/x/net` v0.56.0 → v0.60.0 (four HTTP/2 advisories), with the
   `x/crypto`, `x/sys` and `x/text` updates they require. govulncheck v1.10.0
   under Go 1.27.4 reports no reachable vulnerability.
+- `golang.org/x/net` v0.60.0 → v0.63.0, `golang.org/x/image` v0.43.0 →
+  v0.48.0 and `golang.org/x/crypto` v0.57.0 → v0.60.0, with `x/sys` v0.50.0
+  and `x/text` v0.44.0. This clears four advisories the code never called
+  (`GO-2026-6866`, `GO-2026-6860`, `GO-2026-6222`, `GO-2026-5932`), so a
+  verbose govulncheck scan is empty at every level.
 
 ### Fixed
 
