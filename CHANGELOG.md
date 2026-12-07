@@ -298,7 +298,6 @@ network access, and no telemetry.
   master-password recovery.
 - Not independently audited.
 
-[Unreleased]: https://github.com/syntrope/password-manager/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/syntrope/password-manager/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/syntrope/password-manager/compare/v0.1.0...v0.3.0
-[0.1.0]: https://github.com/syntrope/password-manager/releases/tag/v0.1.0
+[Unreleased]: https://github.com/kaydanko/password-manager/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/kaydanko/password-manager/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/kaydanko/password-manager/releases/tag/v0.3.0
