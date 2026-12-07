@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted
+Accepted. The decision not to publish a download link is superseded by
+[ADR-0022](0022-publish-signed-release-downloads.md): releases are published
+with signed checksums. The installer build and ad-hoc signature below still
+apply.
 
 ## Context
 

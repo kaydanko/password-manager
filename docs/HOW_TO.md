@@ -304,9 +304,11 @@ choose **Open** once, or clear the flag explicitly:
 xattr -d com.apple.quarantine "/Applications/Password manager.app"
 ```
 
-Only do that for a build whose origin you trust, such as one you built
-yourself. Publishing a download link requires an Apple Developer ID
-certificate and notarization, which this project does not have.
+Only do that for a build whose origin you trust: one you built yourself, or a
+release download whose signatures you checked as described in
+[Verify a release download](#verify-a-release-download). The project has no
+Apple Developer ID certificate, so release DMGs are not notarized and need
+this step too.
 
 ## Verify a release download
 

@@ -34,7 +34,7 @@ be evaluated against the original forces rather than guessed at.
 | [0009](0009-key-only-unlocked-session.md) | Keep a derived key, never the master password | Accepted |
 | [0010](0010-conditional-clipboard-clearing.md) | Clear the clipboard only when we still own it | Accepted |
 | [0011](0011-application-names-storage-value-types.md) | Application names storage value types | Accepted |
-| [0012](0012-ad-hoc-signed-macos-installer.md) | Ship an ad-hoc signed macOS installer | Accepted |
+| [0012](0012-ad-hoc-signed-macos-installer.md) | Ship an ad-hoc signed macOS installer | Accepted; "no download link" superseded by ADR-0022 |
 | [0013](0013-biometric-unlock.md) | Touch ID unlock stores the vault key, not the master password | Accepted |
 | [0014](0014-exclude-window-from-screen-capture.md) | Exclude the window from screen capture | Accepted |
 | [0015](0015-duress-decoy-vault.md) | Use a separately encrypted vault for duress unlock | Accepted |
@@ -44,6 +44,7 @@ be evaluated against the original forces rather than guessed at.
 | [0019](0019-android-release-key-rotation.md) | Sign the Android APK with a release key rotated from the gomobile key | Accepted |
 | [0020](0020-pma2-hpke-psk-duress-alert.md) | Seal duress alerts with HPKE in PSK mode (PMA2) | Accepted |
 | [0021](0021-hybrid-post-quantum-release-signatures.md) | Sign release manifests with Ed25519 and ML-DSA-65 | Accepted |
+| [0022](0022-publish-signed-release-downloads.md) | Publish signed release downloads on GitHub | Accepted |
 
 ## Template
 

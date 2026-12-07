@@ -5,6 +5,30 @@ interface. Version 0.4.0 supports desktop use and an installable Android arm64
 build. It keeps an authenticated primary vault and an optional encrypted
 decoy vault on the local device and does not require an account.
 
+## Encryption and quantum computers
+
+Your vault is encrypted with 256-bit symmetric cryptography only (Argon2id
+and XChaCha20-Poly1305). It contains no public-key cryptography that a
+quantum computer could break, so a copied vault file stays protected against
+"harvest now, decrypt later" attacks.
+
+Releases are signed with ML-DSA (FIPS 204) alongside Ed25519, starting with
+0.4.0. A download counts as genuine only if both signatures verify; see
+[Verify a release download](docs/HOW_TO.md#verify-a-release-download).
+
+Two parts still rely on classical public-key cryptography. The Android APK is
+signed with RSA-4096 until Android ships tooling for hybrid ML-DSA signing.
+The duress alert uses X25519 together with a 256-bit pairing secret, and the
+secret keeps a recording closed even if X25519 is broken.
+[The security reference](docs/SECURITY.md#quantum-computers-and-ai-assisted-guessing)
+lists every cryptographic component and its exposure.
+
+## Download
+
+Builds for macOS, Windows, Linux and Android are on the
+[releases page](https://github.com/kaydanko/password-manager/releases). Check
+the signatures before you install one.
+
 ## Status
 
 Implemented in v0.4:
@@ -16,11 +40,10 @@ Implemented in v0.4:
 - generate passwords with cryptographically secure randomness;
 - configurable inactivity locking and conditional clipboard clearing;
 - PMV1 encryption with Argon2id v1.3 and XChaCha20-Poly1305, 256-bit
-  symmetric cryptography only, so the vault holds no public key for a quantum
-  computer to break
+  symmetric cryptography only
   ([what is covered](docs/SECURITY.md#quantum-computers-and-ai-assisted-guessing));
-- release manifests signed with both Ed25519 and the post-quantum ML-DSA-65
-  (FIPS 204), each required, for releases made after ADR-0021;
+- release manifests signed with both Ed25519 and ML-DSA-65 (FIPS 204), each
+  required, from 0.4.0 on ([ADR-0021](docs/adr/0021-hybrid-post-quantum-release-signatures.md));
 - atomic local persistence, encrypted previous-revision backup, and
   cooperative multi-process conflict detection;
 - opt-in Touch ID unlock on macOS, Windows Hello unlock on Windows, and
@@ -67,10 +90,10 @@ This produces `dist/PasswordManager-<version>-macOS.dmg`. Open it and drag
 
 The bundle is a universal binary (Apple Silicon and Intel) and is ad-hoc code
 signed. It is **not** signed with an Apple Developer ID and **not** notarized,
-so there is no published download link: a DMG fetched from the internet would
-be quarantined and refused by Gatekeeper. A DMG you build yourself carries no
-quarantine flag and opens normally. If you copy one between machines, see
-[Install a copied build](docs/HOW_TO.md#install-a-copied-build).
+so macOS quarantines the DMG from the releases page and Gatekeeper refuses to
+open the app until you clear the flag. Verify the download first, then follow
+[Install a copied build](docs/HOW_TO.md#install-a-copied-build). A DMG you
+build yourself carries no quarantine flag and opens normally.
 
 To run from source without packaging:
 
