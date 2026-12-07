@@ -17,6 +17,8 @@ format**.
   computer and links to the releases page. Releases are published there
   with signed checksums ([ADR-0022](docs/adr/0022-publish-signed-release-downloads.md),
   which supersedes the "no download link" part of ADR-0012).
+- The how-to guide explains how to check a file downloaded from
+  store.syntrope.app, whose names differ from those in `SHA256SUMS`.
 
 ## [0.4.0] - 2026-12-07
 

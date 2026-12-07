@@ -348,6 +348,28 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 If either signature fails, do not install the download.
 
+### A download from store.syntrope.app
+
+The store serves the same bytes as the GitHub release under shorter names,
+such as `password-manager-0.4.0.dmg` for `PasswordManager-0.4.0-macOS.dmg`,
+so `shasum -c` finds nothing to check. Take `SHA256SUMS` and both `.sig`
+files from the GitHub release of the same version, verify the signatures as
+above, then look the file's hash up in the list:
+
+```sh
+grep "$(shasum -a 256 password-manager-0.4.0.dmg | cut -d ' ' -f 1)" SHA256SUMS
+```
+
+On Windows, in PowerShell:
+
+```powershell
+Select-String -Path SHA256SUMS -Pattern (Get-FileHash password-manager-0.4.0.exe).Hash.ToLower()
+```
+
+The command must print the line for your platform, for example
+`PasswordManager-0.4.0-macOS.dmg`. If it prints nothing, the file is not part
+of the signed release: do not install it.
+
 ## Sign a release
 
 The maintainer signs once per release, after building every artefact into
