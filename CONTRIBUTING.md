@@ -72,7 +72,8 @@ In practice this means:
 - `internal/domain` imports nothing internal and nothing third-party.
 - Only `internal/ui` and the composition root may import `fyne.io/*`. Toolkit
   wiring belongs in `cmd/password-manager/internal/bootstrap`.
-- `math/rand` is forbidden module-wide. Use `crypto/rand`.
+- `math/rand` is forbidden module-wide. Use `crypto/rand`. Supplementary
+  entropy sources go through `entropy.Pool.Mix` and nowhere else.
 - `unsafe` is forbidden in the security core.
 - Every new package must be assigned to a layer in the fitness test's layer
   table. An unassigned package fails the build on purpose: placing it is a

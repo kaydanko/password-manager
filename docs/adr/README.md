@@ -45,6 +45,7 @@ be evaluated against the original forces rather than guessed at.
 | [0020](0020-pma2-hpke-psk-duress-alert.md) | Seal duress alerts with HPKE in PSK mode (PMA2) | Accepted |
 | [0021](0021-hybrid-post-quantum-release-signatures.md) | Sign release manifests with Ed25519 and ML-DSA-65 | Accepted |
 | [0022](0022-publish-signed-release-downloads.md) | Publish signed release downloads on GitHub | Accepted |
+| [0023](0023-entropy-pool-over-system-csprng.md) | Mix supplementary entropy into generated passwords | Accepted |
 
 ## Template
 

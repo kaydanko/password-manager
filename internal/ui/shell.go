@@ -447,6 +447,8 @@ func (application *Application) clearPresentedSecrets() {
 }
 
 func (application *Application) touch() {
+	// The moment of each user action is a supplementary entropy reading.
+	stirInteraction(interactionActivity, 0, 0)
 	if application.unlocked && application.autoLock != nil {
 		application.autoLock.Reset()
 	}

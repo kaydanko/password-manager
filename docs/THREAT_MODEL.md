@@ -126,6 +126,22 @@ it and still be weak. Vaults created before the check keep their password
 until it is changed. The implementation has not received a professional
 cryptographic audit.
 
+### Generated passwords
+
+Each generated password is expanded from a seed that combines 64 fresh
+bytes of `crypto/rand` with a 512-bit in-memory pool
+([ADR-0023](adr/0023-entropy-pool-over-system-csprng.md)). The pool absorbs
+timing jitter, runtime and kernel statistics, sensor readings where a
+device has them, and the timing and position of user interaction. All
+mixing uses HMAC-SHA-512, so a source that is constant or controlled by an
+attacker cannot make a password more predictable than `crypto/rand` alone
+would. The pool is re-keyed after every password.
+
+Residual risk: the supplementary sources are unmeasured and several are
+observable by other processes of the same user, so they are a hedge
+against a faulty system generator and not a second guarantee. An attacker
+who can read process memory sees the pool state and the password itself.
+
 ### Filesystem and concurrency
 
 The vault root is narrowed to mode `0700` and temporary/lock files to `0600`

@@ -26,7 +26,7 @@ FUZZTIME    ?= 10s
 # excluded: they are verified by headless screen tests and a native smoke
 # launch rather than by statement coverage.
 CORE_PKGS := ./internal/application/... ./internal/cryptography/... \
-	./internal/domain/... ./internal/generator/... \
+	./internal/domain/... ./internal/entropy/... ./internal/generator/... \
 	./internal/passwordstrength/... \
 	./internal/platform/... ./internal/storage/...
 COVERAGE_FLOOR ?= 75

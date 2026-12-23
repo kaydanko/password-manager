@@ -11,6 +11,18 @@ format**.
 
 ## [Unreleased]
 
+### Added
+
+- Generated passwords now mix supplementary entropy into the system
+  generator's output. A 512-bit pool, seeded from `crypto/rand` and
+  re-seeded from it for every password, absorbs CPU timing jitter, Go
+  runtime and kernel statistics, temperature and battery readings on Linux
+  and Android, Android motion sensors, and the timing and position of
+  mouse, touch, and scroll events. Sources a device lacks are skipped, and
+  collection runs in the background, so generating a password waits for
+  none of them
+  ([ADR-0023](docs/adr/0023-entropy-pool-over-system-csprng.md)).
+
 ### Documentation
 
 - The README explains what the encryption protects against a quantum
