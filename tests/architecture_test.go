@@ -58,7 +58,15 @@ var layers = []layer{
 	{
 		prefix: "internal/generator",
 		rationale: "the password generator is a pure function of its options " +
-			"and crypto/rand",
+			"and a random stream; the entropy pool reaches it only through " +
+			"the SeedSource interface",
+		allowed: nil,
+	},
+	{
+		prefix: "internal/entropy",
+		rationale: "the entropy pool is a self-contained primitive over " +
+			"crypto/rand and HMAC so it can be reviewed in isolation; " +
+			"platform telemetry is injected, never imported",
 		allowed: nil,
 	},
 	{
@@ -689,6 +697,7 @@ func TestUnsafeIsAbsentFromSecurityCore(t *testing.T) {
 		"internal/cryptography",
 		"internal/storage",
 		"internal/generator",
+		"internal/entropy",
 		"internal/passwordstrength",
 		"internal/application",
 		"internal/domain",

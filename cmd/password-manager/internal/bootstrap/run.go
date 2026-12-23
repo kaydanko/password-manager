@@ -16,11 +16,13 @@ import (
 	"fyne.io/fyne/v2/app"
 
 	"passwordmanager/internal/application"
+	"passwordmanager/internal/entropy"
 	"passwordmanager/internal/generator"
 	"passwordmanager/internal/platform/acousticalert"
 	"passwordmanager/internal/platform/autolock"
 	"passwordmanager/internal/platform/biometrics"
 	platformclipboard "passwordmanager/internal/platform/clipboard"
+	"passwordmanager/internal/platform/sysentropy"
 	"passwordmanager/internal/storage"
 	"passwordmanager/internal/ui"
 )
@@ -311,9 +313,12 @@ func RunWithOptions(options Options) error {
 	}
 
 	passwordGenerator := options.Generator
+	var entropyCollector *entropy.Collector
 	if passwordGenerator == nil {
-		passwordGenerator = generator.NewGenerator()
+		passwordGenerator, entropyCollector = newEntropyBackedGenerator()
 	}
+	// Stop is safe on a nil collector and when called more than once.
+	defer entropyCollector.Stop()
 	controller := ui.NewController(vaultService, passwordGenerator)
 	// Biometric unlock is opt-in and per-vault. The vault identity is the
 	// application ID, so a QA launch can never reach the production keychain
@@ -359,6 +364,11 @@ func RunWithOptions(options Options) error {
 		duressAlertEmitter = acousticalert.NewOtoEmitter()
 	}
 	shell.SetDuressAlertEmitter(duressAlertEmitter)
+	if entropyCollector != nil {
+		shell.SetInteractionEntropy(entropyCollector)
+		// Polling starts in the background; nothing here waits for a sensor.
+		entropyCollector.Start()
+	}
 
 	var (
 		closeStoreOnce sync.Once
@@ -451,6 +461,32 @@ func RunWithOptions(options Options) error {
 		)
 	}
 	return nil
+}
+
+// newEntropyBackedGenerator composes the production password generator: an
+// entropy pool seeded from the system CSPRNG, plus a background collector
+// that mixes in timing jitter, runtime state, and whatever telemetry this
+// device offers. If the pool cannot be seeded the generator reads the system
+// CSPRNG directly, which is the behavior before ADR-0023.
+func newEntropyBackedGenerator() (
+	generator.PasswordGenerator,
+	*entropy.Collector,
+) {
+	pool, err := entropy.NewPool()
+	if err != nil {
+		return generator.NewGenerator(), nil
+	}
+
+	sources := []entropy.Source{
+		entropy.Once(entropy.EnvironmentSource{}),
+		entropy.JitterSource{},
+		entropy.RuntimeSource{},
+	}
+	for _, source := range sysentropy.Sources() {
+		sources = append(sources, source)
+	}
+	return generator.NewSeededGenerator(pool),
+		entropy.NewCollector(pool, entropy.DefaultInterval, sources...)
 }
 
 func resolveDataDirectory(

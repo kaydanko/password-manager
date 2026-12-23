@@ -18,6 +18,11 @@ do not defend.
   salt.
 - The fixed header, KDF parameters, salt, and nonce are authenticated as AEAD
   additional data.
+- Generated passwords come from the system cryptographic generator. A
+  512-bit pool mixes in timing jitter, system statistics, sensor readings,
+  and user-interaction timing with HMAC-SHA-512, as a hedge against a
+  faulty system generator. Character selection uses rejection sampling, so
+  no character is more likely than another.
 - PMV1 readers require exact file length, known IDs, zero flags, bounded KDF
   parameters, a 192-bit nonce, and a ciphertext with at least a 16-byte tag.
 - The maximum plaintext is 64 MiB. File reads are bounded by the maximum valid

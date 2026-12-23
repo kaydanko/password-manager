@@ -20,8 +20,9 @@ or write vault files directly.
 | Domain | `internal/domain` | Portable vault, credential, settings, and lifecycle data types |
 | Storage | `internal/storage` | PMV1 parsing/sealing session, safe filenames, revision CAS, root lock, backup, and atomic publication |
 | Cryptography | `internal/cryptography` | Argon2id parameter validation, XChaCha20-Poly1305 vault primitives, and HPKE PSK-mode sealing for alert records (RFC 9180, via circl) using reviewed Go cryptography packages |
-| Platform adapters | `internal/platform/acousticalert`, `internal/platform/autolock`, `internal/platform/biometrics`, `internal/platform/clipboard`, `internal/platform/screenguard` | Opaque-record FSK audio, tokenized inactivity, OS user verification and protected key storage, conditional clipboard clearing, and capture exclusion |
-| Password generation | `internal/generator` | `crypto/rand`-backed password generation with validated options |
+| Platform adapters | `internal/platform/acousticalert`, `internal/platform/autolock`, `internal/platform/biometrics`, `internal/platform/clipboard`, `internal/platform/screenguard`, `internal/platform/sysentropy` | Opaque-record FSK audio, tokenized inactivity, OS user verification and protected key storage, conditional clipboard clearing, capture exclusion, and optional per-platform telemetry for the entropy pool |
+| Password generation | `internal/generator` | Password generation with validated options and unbiased rejection sampling, from `crypto/rand` directly or from a ChaCha20 stream keyed by a `SeedSource` |
+| Entropy pool | `internal/entropy` | 512-bit HMAC-SHA-512 pool seeded and re-seeded from `crypto/rand`, with a background collector for supplementary sources ([ADR-0023](adr/0023-entropy-pool-over-system-csprng.md)) |
 | Password strength | `internal/passwordstrength` | zxcvbn guess estimate and the refuse/warn/accept verdict for new master and duress passwords; imports no other internal package |
 
 `internal` package visibility keeps these APIs inside the module. Tests use

@@ -410,7 +410,8 @@ func newAnchoredSidebarIcon(
 	return icon
 }
 
-func (icon *sidebarIcon) Tapped(*fyne.PointEvent) {
+func (icon *sidebarIcon) Tapped(event *fyne.PointEvent) {
+	stirPointer(interactionTap, event)
 	if icon.onTap != nil {
 		icon.onTap(icon)
 	}
@@ -421,7 +422,9 @@ func (icon *sidebarIcon) MouseIn(*desktop.MouseEvent) {
 	icon.Refresh()
 }
 
-func (icon *sidebarIcon) MouseMoved(*desktop.MouseEvent) {}
+func (icon *sidebarIcon) MouseMoved(event *desktop.MouseEvent) {
+	stirMouse(event)
+}
 
 func (icon *sidebarIcon) MouseOut() {
 	icon.hovered = false

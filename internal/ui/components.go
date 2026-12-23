@@ -714,7 +714,9 @@ func (button *gradientButton) MouseIn(*desktop.MouseEvent) {
 	button.Refresh()
 }
 
-func (button *gradientButton) MouseMoved(*desktop.MouseEvent) {}
+func (button *gradientButton) MouseMoved(event *desktop.MouseEvent) {
+	stirMouse(event)
+}
 
 func (button *gradientButton) MouseOut() {
 	button.hovered = false
@@ -1052,7 +1054,9 @@ func (toggle *toggleSwitch) MouseIn(*desktop.MouseEvent) {
 	toggle.Refresh()
 }
 
-func (toggle *toggleSwitch) MouseMoved(*desktop.MouseEvent) {}
+func (toggle *toggleSwitch) MouseMoved(event *desktop.MouseEvent) {
+	stirMouse(event)
+}
 
 func (toggle *toggleSwitch) MouseOut() {
 	toggle.hovered = false
@@ -1293,7 +1297,9 @@ func (row *sidebarRow) MouseIn(*desktop.MouseEvent) {
 	row.Refresh()
 }
 
-func (row *sidebarRow) MouseMoved(*desktop.MouseEvent) {}
+func (row *sidebarRow) MouseMoved(event *desktop.MouseEvent) {
+	stirMouse(event)
+}
 
 func (row *sidebarRow) MouseOut() {
 	row.hovered = false

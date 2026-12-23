@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"golang.org/x/crypto/chacha20"
 )
 
 const (
@@ -15,6 +17,9 @@ const (
 	// the uint16 range.
 	MaxPasswordLength = 4096
 	randomValueRange  = 1 << 16
+
+	// SeedSize is the size of the seed a SeedSource supplies.
+	SeedSize = 64
 )
 
 var (
@@ -43,11 +48,21 @@ type PasswordGenerator interface {
 	Generate(options PasswordOptions) (string, error)
 }
 
-// Generator produces passwords using crypto/rand.
+// SeedSource supplies a fresh, single-use, uniformly random seed for one
+// password. Implementations must derive every seed from the system CSPRNG;
+// anything else they fold in is supplementary. The production implementation
+// is the entropy pool described in ADR-0023.
+type SeedSource interface {
+	Seed(seed *[SeedSize]byte) error
+}
+
+// Generator produces passwords using crypto/rand, either directly or through
+// a SeedSource that builds on it.
 //
-// Its zero value is ready for use.
+// Its zero value is ready for use and reads crypto/rand.Reader.
 type Generator struct {
 	random io.Reader
+	seeds  SeedSource
 }
 
 var _ PasswordGenerator = (*Generator)(nil)
@@ -57,6 +72,53 @@ func NewGenerator() *Generator {
 	return &Generator{random: rand.Reader}
 }
 
+// NewSeededGenerator returns a generator that asks seeds for a new seed for
+// every password and expands it with ChaCha20. A nil seeds falls back to
+// crypto/rand.Reader.
+func NewSeededGenerator(seeds SeedSource) *Generator {
+	return &Generator{random: rand.Reader, seeds: seeds}
+}
+
+// keystream is an io.Reader over a ChaCha20 keystream.
+type keystream struct {
+	cipher *chacha20.Cipher
+}
+
+func (stream keystream) Read(buffer []byte) (int, error) {
+	clear(buffer)
+	stream.cipher.XORKeyStream(buffer, buffer)
+	return len(buffer), nil
+}
+
+// randomSource returns the byte stream for one password. With a SeedSource
+// it is the ChaCha20 keystream under a key and nonce taken from a fresh
+// seed, so the stream is used once and the seed is erased before returning.
+func (g *Generator) randomSource() (io.Reader, error) {
+	if g == nil {
+		return rand.Reader, nil
+	}
+	if g.seeds == nil {
+		if g.random == nil {
+			return rand.Reader, nil
+		}
+		return g.random, nil
+	}
+
+	var seed [SeedSize]byte
+	defer clear(seed[:])
+	if err := g.seeds.Seed(&seed); err != nil {
+		return nil, fmt.Errorf("obtain password seed: %w", err)
+	}
+	cipher, err := chacha20.NewUnauthenticatedCipher(
+		seed[:chacha20.KeySize],
+		seed[chacha20.KeySize:chacha20.KeySize+chacha20.NonceSize],
+	)
+	if err != nil {
+		return nil, fmt.Errorf("key password stream: %w", err)
+	}
+	return keystream{cipher: cipher}, nil
+}
+
 // Generate returns a password that satisfies options.
 func (g *Generator) Generate(options PasswordOptions) (string, error) {
 	classes, alphabet, err := characterSets(options)
@@ -64,12 +126,14 @@ func (g *Generator) Generate(options PasswordOptions) (string, error) {
 		return "", err
 	}
 
-	source := rand.Reader
-	if g != nil && g.random != nil {
-		source = g.random
+	source, err := g.randomSource()
+	if err != nil {
+		return "", err
 	}
 
 	password := make([]byte, 0, options.Length)
+	// The string returned below is a copy; erase the working buffer.
+	defer func() { clear(password) }()
 	if options.RequireEachClass {
 		for _, class := range classes {
 			character, randomErr := randomCharacter(source, class)

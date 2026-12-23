@@ -98,6 +98,13 @@ func (scroll *smoothScroll) SetAnchors(anchors []float32) {
 
 // Scrolled intercepts wheel and trackpad input.
 func (scroll *smoothScroll) Scrolled(event *fyne.ScrollEvent) {
+	if event != nil {
+		stirInteraction(
+			interactionScroll,
+			event.Scrolled.DX,
+			event.Scrolled.DY,
+		)
+	}
 	maximum := scroll.maxOffset()
 	if maximum <= 0 {
 		scroll.Scroll.Scrolled(event)

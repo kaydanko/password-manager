@@ -67,7 +67,8 @@ func (action *mobileNavAction) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(action.content)
 }
 
-func (action *mobileNavAction) Tapped(*fyne.PointEvent) {
+func (action *mobileNavAction) Tapped(event *fyne.PointEvent) {
+	stirPointer(interactionTap, event)
 	if action.onTapped != nil {
 		action.onTapped()
 	}

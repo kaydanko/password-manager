@@ -12,9 +12,14 @@ Security-sensitive convenience shortcuts are not acceptable.
 1. Never invent a cryptographic construction. Use reviewed Go cryptography
    packages behind `internal/cryptography`, preserve the PMV1 algorithm IDs,
    and obtain salts, nonces, credential IDs, and generated passwords from
-   `crypto/rand`.
+   `crypto/rand`. Generated passwords may take their seed from
+   `entropy.Pool`, which reads `crypto/rand` for every seed
+   ([ADR-0023](adr/0023-entropy-pool-over-system-csprng.md)).
 2. Never use `math/rand`, timestamps, counters, UUID shortcuts, or predictable
-   readers for secret generation.
+   readers for secret generation. Clocks, counters, and sensor readings may
+   be passed to `entropy.Pool.Mix` as a supplement and may reach a secret by
+   no other path. Never combine entropy sources with XOR, and never let a
+   source replace the `crypto/rand` read in `Pool.Seed`.
 3. Never log or print master passwords, derived keys, plaintext vault JSON,
    credential fields, copied secrets, raw widgets, crash dumps containing
    secrets, or full low-level errors in the UI.

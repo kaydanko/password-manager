@@ -230,7 +230,7 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          packages="./internal/application ./internal/cryptography ./internal/domain ./internal/generator ./internal/platform/autolock ./internal/storage"
+          packages="./internal/application ./internal/cryptography ./internal/domain ./internal/entropy ./internal/generator ./internal/platform/autolock ./internal/platform/sysentropy ./internal/storage"
           for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
             export GOOS="${target%/*}"
             export GOARCH="${target#*/}"
